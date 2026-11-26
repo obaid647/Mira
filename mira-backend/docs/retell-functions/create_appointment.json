@@ -31,7 +31,7 @@
     },
     "sms_consent": {
       "type": "boolean",
-      "description": "The verified sms consent collected during the conversation."
+      "description": "Set true only after the caller explicitly agrees to receive a booking confirmation text at customer_phone. Otherwise omit or set false. The text is attempted after the call ends."
     }
   },
   "required": [

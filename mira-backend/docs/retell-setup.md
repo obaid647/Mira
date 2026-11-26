@@ -73,7 +73,7 @@ Welcome → identify service/urgency → verify service → check availability �
 - Clear all slot variables before checking again. Offer only returned slots, including when fewer than three exist. Empty slots mean no available time for that preference.
 - Ask about urgency. Urgent requests go to `create_lead` or a configured Retell human transfer, never an emergency dispatch promise. `emergency_eligible` does not imply live emergency availability.
 - API failure → offer to take a message or transfer. If lead capture also fails, do not claim that the message was saved.
-- No SMS action is configured. Never claim a text was sent.
+- Ask whether the caller agrees to receive a booking confirmation text at the verified booking number. Set `sms_consent=true` only after explicit agreement; declined, absent or unclear consent stays false. When SMS is enabled and booking succeeds, explain that a confirmation will be attempted after the call. Never claim a text was sent or delivered. No separate SMS tool is needed.
 - Transfers use Retell's existing Call Transfer node. Use a real configured destination; the seed's fictional phone is not a human transfer destination.
 
 ## Webhooks and inbound Twilio routing

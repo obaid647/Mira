@@ -20,7 +20,8 @@ for (const [name, schema] of Object.entries(functions)) {
     output = { type: 'object', properties: Object.fromEntries(Object.entries(json.properties ?? {}).map(([key, value]) => {
       const property = value as { type: 'string' | 'boolean'; description?: string };
       return [key, { type: property.type, description: key === 'business_id' ? 'Use demo-business for the configured sample business.'
-        : key === 'appointment_start' ? 'Copy the selected available slot start exactly, including its timezone offset.' : property.description }];
+        : key === 'appointment_start' ? 'Copy the selected available slot start exactly, including its timezone offset.'
+        : key === 'sms_consent' ? 'Set true only after the caller explicitly agrees to receive a booking confirmation text at customer_phone. Otherwise omit or set false. The text is attempted after the call ends.' : property.description }];
     })), required: json.required };
   }
   await writeFile(`docs/retell-functions/${name}.json`, JSON.stringify(output, null, 2) + '\n');
