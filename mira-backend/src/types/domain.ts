@@ -50,7 +50,7 @@ export interface Store {
   appointment(id: string): Promise<Appointment | null>;
   prepare(attempt: Omit<Attempt, 'customerId' | 'state' | 'failureCode'>, context?: CallContext): Promise<Attempt>;
   markAttempt(id: string, state: Attempt['state'], failureCode?: string): Promise<void>;
-  confirm(attempt: Attempt): Promise<Appointment>;
+  confirm(attempt: Attempt, queueSms?: boolean): Promise<Appointment>;
   reservations(calendarId: string, range: Interval, excludeRequestId?: string): Promise<Interval[]>;
   unresolved(): Promise<Attempt[]>;
   createLead(input: LeadInput, fingerprint: string, context?: CallContext): Promise<{ id: string }>;

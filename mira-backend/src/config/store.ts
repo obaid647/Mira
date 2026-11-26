@@ -14,7 +14,7 @@ export function createStore(db: PrismaClient): Store {
     attempt: id => appointments.attempt(id), appointment: id => appointments.appointment(id),
     callBookingAttempts: (businessId, callId) => appointments.callBookingAttempts(businessId, callId),
     prepare: (a, c) => appointments.prepare(a, c), markAttempt: (id, state, code) => appointments.mark(id, state, code),
-    confirm: a => appointments.confirm(a), reservations: (id, range, exclude) => appointments.reservations(id, range, exclude),
+    confirm: (a, queueSms) => appointments.confirm(a, queueSms), reservations: (id, range, exclude) => appointments.reservations(id, range, exclude),
     unresolved: () => appointments.unresolved(), createLead: (input, fp, context) => leads.create(input, fp, context), recordWebhook: u => calls.record(u),
   };
 }

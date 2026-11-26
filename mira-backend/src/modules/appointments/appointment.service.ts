@@ -8,10 +8,15 @@ import { bookingSchema, retellBookingSchema } from './appointment.schema.js';
 import { requireBusiness } from '../businesses/business.service.js';
 import { requireService } from '../services/service.service.js';
 import { occupied, overlaps, reserved, validateSlot } from './availability.service.js';
+import type { BookingNotifications } from '../notifications/notification.service.js';
 
 const recoveryError = () => new AppError('BOOKING_RECONCILIATION_REQUIRED', 'I cannot confirm that booking yet. Please leave a message for follow-up.', 503);
 export class AppointmentService {
-  constructor(private store: Store, private calendar: Calendar, private lock: BookingLock, private now: () => Date) {}
+  constructor(private store: Store, private calendar: Calendar, private lock: BookingLock, private now: () => Date, private notifications?: BookingNotifications) {}
+  private wakeNotifications() {
+    // Notification work must never change a successful booking result.
+    try { this.notifications?.wake(); } catch { /* The durable pending row is picked up by the next scan. */ }
+  }
   private confirmation(a: Appointment, b: Business) {
     return { success: true, appointment_id: a.id, booking_request_id: a.bookingRequestId, status: 'confirmed', appointment_start: DateTime.fromJSDate(a.startTime, { zone: b.timezone }).toISO(),
       message: 'Appointment successfully created.', is_sample_data: b.isSampleData };
@@ -48,6 +53,11 @@ export class AppointmentService {
     return { ...input, booking_request_id: prefix + (counter + 1) };
   }
   async create(input: BookingInput | CallBookingInput, context?: CallContext) {
+    const result = await this.createBooking(input, context);
+    this.wakeNotifications();
+    return result;
+  }
+  private async createBooking(input: BookingInput | CallBookingInput, context?: CallContext) {
     if (context) {
       const parsed = retellBookingSchema.parse(input);
       const normalized = { ...parsed, appointment_start: new Date(parsed.appointment_start).toISOString() };
@@ -108,7 +118,7 @@ export class AppointmentService {
       assertHeld();
       if (found) {
         this.verifyEvent(found, a);
-        try { return await this.store.confirm(a); } catch { throw recoveryError(); }
+        try { return await this.store.confirm(a, this.notifications?.enabled); } catch { throw recoveryError(); }
       }
     }
     // A changed business/service configuration must not change an existing recovery snapshot.
@@ -140,12 +150,12 @@ export class AppointmentService {
     }
     assertHeld();
     this.verifyEvent(event, a);
-    try { return await this.store.confirm(a); } catch { throw recoveryError(); }
+    try { return await this.store.confirm(a, this.notifications?.enabled); } catch { throw recoveryError(); }
   }
   async reconcile(a: Attempt) {
     const b = await requireBusiness(this.store, a.businessId);
     if (b.calendarId !== a.calendarId) throw recoveryError();
-    return this.lock.withLock(a.calendarId, async assertHeld => {
+    await this.lock.withLock(a.calendarId, async assertHeld => {
       const current = await this.store.attempt(a.bookingRequestId);
       if (!current || current.state === 'FAILED') return;
       if (current.state === 'CONFIRMED') return;
@@ -153,10 +163,11 @@ export class AppointmentService {
       if (current.state === 'INSERTING') {
         const found = await this.calendar.get(b, current.eventId);
         assertHeld();
-        if (found) { this.verifyEvent(found, current); await this.store.confirm(current); return; }
+        if (found) { this.verifyEvent(found, current); await this.store.confirm(current, this.notifications?.enabled); return; }
       }
       const service = await requireService(this.store, b.id, current.serviceId);
       await this.execute(b, service, current, assertHeld);
     });
+    this.wakeNotifications();
   }
 }

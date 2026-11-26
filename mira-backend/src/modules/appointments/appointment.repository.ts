@@ -3,6 +3,7 @@ import type { Attempt, CallContext, Interval } from '../../types/domain.js';
 import { bookingSchema } from './appointment.schema.js';
 import { upsertCustomer } from '../customers/customer.repository.js';
 import { ensureCall } from '../calls/call.repository.js';
+import { bookingSms } from '../notifications/booking-sms.js';
 type Row = Awaited<ReturnType<PrismaClient['bookingAttempt']['findUnique']>>;
 function decode(row: Row): Attempt | null { return row ? { ...row, snapshot: bookingSchema.parse(row.snapshot) } : null; }
 export class AppointmentRepository {
@@ -23,7 +24,7 @@ export class AppointmentRepository {
   async mark(bookingRequestId: string, state: Attempt['state'], failureCode?: string) {
     await this.db.bookingAttempt.update({ where: { bookingRequestId }, data: { state, failureCode: failureCode ?? null } });
   }
-  async confirm(a: Attempt) {
+  async confirm(a: Attempt, queueSms = false) {
     return this.db.$transaction(async tx => {
       const existing = await tx.appointment.findUnique({ where: { bookingRequestId: a.bookingRequestId } });
       if (existing) return existing;
@@ -35,6 +36,14 @@ export class AppointmentRepository {
       } });
       await tx.bookingAttempt.update({ where: { bookingRequestId: a.bookingRequestId }, data: { state: 'CONFIRMED', failureCode: null } });
       if (a.retellCallId) await tx.callLog.updateMany({ where: { businessId: a.businessId, retellCallId: a.retellCallId }, data: { customerId: a.customerId, appointmentId: appointment.id } });
+      if (queueSms && a.snapshot.sms_consent === true) {
+        const business = await tx.business.findUniqueOrThrow({ where: { id: a.businessId } });
+        const service = await tx.service.findUniqueOrThrow({ where: { id_businessId: { id: a.serviceId, businessId: a.businessId } } });
+        await tx.smsNotification.create({ data: {
+          appointmentId: appointment.id, businessId: a.businessId, eventKey: 'booking-confirmation',
+          recipient: a.snapshot.customer_phone, body: bookingSms(business, service.name, appointment.startTime), retellCallId: a.retellCallId,
+        } });
+      }
       return appointment;
     });
   }
