@@ -5,10 +5,13 @@ import type { Calendar, CalendarEvent } from '../src/integrations/google-calenda
 import { overlaps } from '../src/modules/appointments/availability.service.js';
 import { AppError } from '../src/utils/errors.js';
 import { parseEnv } from '../src/config/env.js';
+import { bookingSms } from '../src/modules/notifications/booking-sms.js';
+import type { NotificationStore, PendingSms, SmsResult } from '../src/modules/notifications/notification.repository.js';
 export const now = () => new Date('2026-10-11T12:00:00Z');
 export const testEnv = () => parseEnv({ NODE_ENV: 'test', API_KEY: 'test-api-key-that-is-long-enough-123456', DATABASE_URL: 'postgresql://localhost:5432/mira', DATABASE_SSL: 'false', RETELL_API_KEY: 'test-retell-key', RETELL_AGENT_ID: 'agent-demo', LOG_LEVEL: 'silent' });
 export const booking = (overrides: Partial<BookingInput> = {}): BookingInput => ({ business_id: 'demo-business', service_id: 'pipe-repair', customer_name: 'Sample Caller', customer_phone: '+15195550123', service_address: '123 Sample Street, Cambridge, ON', appointment_start: '2026-10-12T09:00:00-04:00', problem_description: 'Basement pipe leaking', booking_request_id: 'call-test:booking:1', sms_consent: false, ...overrides });
-export class MemoryStore implements Store {
+export class MemoryStore implements Store, NotificationStore {
+  notifications = new Map<string, PendingSms & { appointmentId: string; retellCallId: string | null; state: 'PENDING' | 'CLAIMED' | SmsResult['state']; twilioSid?: string; errorCode?: string }>();
   businesses = new Map<string, Business>([['demo-business', demoBusiness('demo-business', 'sample-calendar', 'agent-demo')]]);
   serviceRecords = demoServices();
   attempts = new Map<string, Attempt>(); appointments = new Map<string, Appointment>();
@@ -32,12 +35,27 @@ export class MemoryStore implements Store {
     return { ...attempt };
   }
   async markAttempt(id: string, state: Attempt['state'], failureCode?: string) { Object.assign(this.attempts.get(id)!, { state, failureCode: failureCode ?? null }); }
-  async confirm(a: Attempt) {
+  async confirm(a: Attempt, queueSms = false) {
+    const existing = this.appointments.get(a.bookingRequestId);
+    if (existing) return existing;
     const appointment = { id: randomUUID(), businessId: a.businessId, customerId: a.customerId, bookingRequestId: a.bookingRequestId, googleCalendarEventId: a.eventId, startTime: a.startTime, endTime: a.endTime, retellCallId: a.retellCallId };
     this.appointments.set(a.bookingRequestId, appointment);
     await this.markAttempt(a.bookingRequestId, 'CONFIRMED');
+    if (queueSms && a.snapshot.sms_consent) {
+      const id = randomUUID();
+      this.notifications.set(id, { id, appointmentId: appointment.id, recipient: a.snapshot.customer_phone,
+        body: bookingSms(this.businesses.get(a.businessId)!, this.serviceRecords.find(s => s.id === a.serviceId)!.name, a.startTime),
+        retellCallId: a.retellCallId, state: 'PENDING' });
+    }
     return appointment;
   }
+  async claimNext() {
+    const row = [...this.notifications.values()].find(n => n.state === 'PENDING' && (!n.retellCallId || (this.calls.get(n.retellCallId)?.rank ?? 0) >= 2));
+    if (!row) return null;
+    row.state = 'CLAIMED';
+    return { ...row };
+  }
+  async complete(id: string, result: SmsResult) { Object.assign(this.notifications.get(id)!, result); }
   async reservations(calendarId: string, range: Interval, exclude?: string) { return [...this.attempts.values()].filter(a => a.calendarId === calendarId && a.bookingRequestId !== exclude && a.state !== 'FAILED').map(a => ({ start: a.reservedStart, end: a.reservedEnd })).filter(a => overlaps(a, range)); }
   async unresolved() { return [...this.attempts.values()].filter(a => a.state === 'PREPARED' || a.state === 'INSERTING'); }
   async createLead(input: LeadInput, fingerprint: string, context?: CallContext) {

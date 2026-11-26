@@ -16,6 +16,9 @@ import { demoBusiness, demoServices } from '../prisma/demo-data.js';
 import { testEnv, booking, FakeCalendar, now } from './helpers.js';
 import { createLead } from '../src/modules/leads/lead.service.js';
 import { retellBookingPrefix } from '../src/utils/identity.js';
+import { NotificationRepository } from '../src/modules/notifications/notification.repository.js';
+import { SmsDispatcher } from '../src/modules/notifications/notification.service.js';
+import { createLogger } from '../src/utils/logger.js';
 
 describe('Real PostgreSQL migrations and concurrency', () => {
   let embedded: EmbeddedPostgres | undefined, admin: Pool | undefined;
@@ -48,18 +51,67 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await db1.prisma.service.createMany({ data: demoServices() });
   }, 90000);
   beforeEach(async () => {
-    await db1.prisma.$transaction([db1.prisma.callLog.deleteMany(), db1.prisma.webhookReceipt.deleteMany(), db1.prisma.lead.deleteMany(), db1.prisma.appointment.deleteMany(), db1.prisma.bookingAttempt.deleteMany(), db1.prisma.customer.deleteMany()]);
+    await db1.prisma.$transaction([db1.prisma.smsNotification.deleteMany(), db1.prisma.callLog.deleteMany(), db1.prisma.webhookReceipt.deleteMany(), db1.prisma.lead.deleteMany(), db1.prisma.appointment.deleteMany(), db1.prisma.bookingAttempt.deleteMany(), db1.prisma.customer.deleteMany()]);
   });
   afterAll(async () => {
     if (db1) await db1.close(); if (db2) await db2.close();
     if (admin) { try { await admin.query(`DROP SCHEMA "${schema}" CASCADE`); } finally { await admin.end(); } }
     if (embedded) await embedded.stop();
   }, 30000);
-  function services() {
+  function services(smsEnabled = false) {
     const calendar = new FakeCalendar();
     const store1 = createStore(db1.prisma), store2 = createStore(db2.prisma);
-    return { calendar, store1, store2, a: new AppointmentService(store1, calendar, new PostgresBookingLock(db1.lockPool, 2000), now), b: new AppointmentService(store2, calendar, new PostgresBookingLock(db2.lockPool, 2000), now) };
+    const notifications = { enabled: smsEnabled, wake() {} };
+    return { calendar, store1, store2, a: new AppointmentService(store1, calendar, new PostgresBookingLock(db1.lockPool, 2000), now, notifications), b: new AppointmentService(store2, calendar, new PostgresBookingLock(db2.lockPool, 2000), now, notifications) };
   }
+  it('creates one notification atomically with a consented booking across repeated and concurrent requests', async () => {
+    const { a, b } = services(true);
+    const input = booking({ sms_consent: true });
+    const [first, second] = await Promise.all([a.create(input), b.create(input)]);
+    expect(first.appointment_id).toBe(second.appointment_id);
+    expect(await db1.prisma.smsNotification.count()).toBe(1);
+    const notification = await db1.prisma.smsNotification.findFirstOrThrow();
+    await expect(db1.prisma.smsNotification.create({ data: { appointmentId: notification.appointmentId, businessId: notification.businessId, eventKey: notification.eventKey, recipient: notification.recipient, body: notification.body } })).rejects.toThrow();
+    expect(notification.state).toBe('PENDING');
+  });
+  it('requires consent, queues only when enabled, and does not backfill historical bookings', async () => {
+    const { a } = services(); await a.create(booking({ sms_consent: true }));
+    const enabled = services(true); await enabled.a.create(booking({ sms_consent: true }));
+    await enabled.a.create(booking({ booking_request_id: 'no-consent', appointment_start: '2026-10-12T11:00:00-04:00' }));
+    expect(await db1.prisma.smsNotification.count()).toBe(0);
+  });
+  it('waits for durable end evidence, tolerates event ordering, and claims once across connections', async () => {
+    const { a, store1 } = services(true), context = { callId: 'call-sms-db', agentId: 'agent-demo' };
+    await a.create(booking({ sms_consent: true }), context);
+    const repo1 = new NotificationRepository(db1.prisma), repo2 = new NotificationRepository(db2.prisma);
+    expect(await repo1.claimNext()).toBeNull();
+    await store1.recordWebhook({ event: 'call_analyzed', businessId: 'demo-business', callId: context.callId, rank: 3, status: 'ended' });
+    await store1.recordWebhook({ event: 'call_started', businessId: 'demo-business', callId: context.callId, rank: 1, status: 'ongoing' });
+    const claimed = (await Promise.all([repo1.claimNext(), repo2.claimNext()])).filter(n => n !== null);
+    expect(claimed).toHaveLength(1);
+    // A crashed process leaves its claim durable, even before a Twilio response is recorded.
+    expect(await new NotificationRepository(db2.prisma).claimNext()).toBeNull();
+    await repo1.complete(claimed[0]!.id, { state: 'ACCEPTED', twilioSid: 'SM-db' });
+    expect((await db2.prisma.smsNotification.findFirstOrThrow()).twilioSid).toBe('SM-db');
+  });
+  it('sends once with competing dispatchers and handles end evidence arriving before confirmation', async () => {
+    const { a, store1 } = services(true), context = { callId: 'call-early-db', agentId: 'agent-demo' };
+    await store1.recordWebhook({ event: 'call_ended', businessId: 'demo-business', callId: context.callId, rank: 2, status: 'ended' });
+    await a.create(booking({ sms_consent: true }), context);
+    const sender = { sendSms: vi.fn().mockResolvedValue({ sid: 'SM-once' }) }, logger = createLogger('silent');
+    const d1 = new SmsDispatcher(new NotificationRepository(db1.prisma), sender, logger), d2 = new SmsDispatcher(new NotificationRepository(db2.prisma), sender, logger);
+    await Promise.all([d1.run(), d2.run()]); expect(sender.sendSms).toHaveBeenCalledTimes(1);
+    await Promise.all([d1.run(), d2.run()]); expect(sender.sendSms).toHaveBeenCalledTimes(1);
+  });
+  it('queues a recovered booking once after an uncertain calendar insertion', async () => {
+    const { a, b, store1 } = services(true);
+    vi.spyOn(store1, 'confirm').mockRejectedValueOnce(new Error('injected save failure'));
+    await expect(a.create(booking({ sms_consent: true }))).rejects.toMatchObject({ code: 'BOOKING_RECONCILIATION_REQUIRED' });
+    expect(await db1.prisma.smsNotification.count()).toBe(0);
+    const attempt = (await store1.unresolved())[0]!;
+    await b.reconcile(attempt); await b.reconcile(attempt);
+    expect(await db1.prisma.smsNotification.count()).toBe(1);
+  });
   it('connects and persists normalized business-specific records', async () => { const { a, store1 } = services(); await store1.ping(); const r = await a.create(booking()); expect(r.status).toBe('confirmed'); expect(await db1.prisma.customer.count()).toBe(1); expect(await db1.prisma.appointment.count()).toBe(1); expect((await db2.prisma.customer.findFirst())!.phoneNumber).toBe('+15195550123'); });
   it('serializes conflicting attempts across independent connections', async () => { const { a, b, calendar } = services(); const result = await Promise.allSettled([a.create(booking()), b.create(booking({ booking_request_id: 'other' }))]); expect(result.filter(r => r.status === 'fulfilled')).toHaveLength(1); expect(calendar.inserts).toBe(1); expect(await db1.prisma.appointment.count()).toBe(1); });
   it('deduplicates simultaneous retries across connections', async () => { const { a, b, calendar } = services(); const [first, second] = await Promise.all([a.create(booking()), b.create(booking())]); expect(first.appointment_id).toBe(second.appointment_id); expect(calendar.inserts).toBe(1); });
