@@ -14,8 +14,9 @@ import { handleWebhook } from './modules/calls/call.webhook.js';
 import { errorHandler } from './middleware/errors.js';
 import { AppError } from './utils/errors.js';
 import { docsRoutes } from './docs/docs.routes.js';
-export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date }
-export function createApp({ env, store, calendar, lock, logger, now = () => new Date() }: AppDependencies) {
+import type { BookingNotifications } from './modules/notifications/notification.service.js';
+export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications }
+export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications }: AppDependencies) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -34,10 +35,13 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
     try { await store.ping(); } catch { throw new AppError('DATABASE_UNAVAILABLE', 'The database is unavailable.', 503); }
     res.json({ success: true, status: 'ready' });
   });
-  app.use('/api/retell', retellRoutes(env, store, new AvailabilityService(store, calendar, now), new AppointmentService(store, calendar, lock, now), now));
+  const bookingNotifications = env.SMS_ENABLED ? notifications : undefined;
+  app.use('/api/retell', retellRoutes(env, store, new AvailabilityService(store, calendar, now), new AppointmentService(store, calendar, lock, now, bookingNotifications), now));
   app.post('/api/webhooks/retell', async (req, res) => {
     await verifySignature(req, env);
     await handleWebhook(store, req.body, env);
+    try { bookingNotifications?.wake(); }
+    catch { logger.error({ code: 'SMS_WAKE_FAILED' }, 'SMS dispatcher wake failed; pending notifications remain queued'); }
     res.status(204).end();
   });
   app.use(docsRoutes(env.DEMO_BUSINESS_ID, now()));
