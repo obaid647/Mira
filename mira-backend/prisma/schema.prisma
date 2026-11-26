@@ -18,6 +18,14 @@ enum BookingState {
   FAILED
 }
 
+enum SmsState {
+  PENDING
+  CLAIMED
+  ACCEPTED
+  FAILED
+  UNKNOWN
+}
+
 enum LeadStatus {
   OPEN
 }
@@ -108,10 +116,30 @@ model Appointment {
   service               Service  @relation(fields: [serviceId, businessId], references: [id, businessId])
   attempt               BookingAttempt @relation(fields: [bookingRequestId, businessId], references: [bookingRequestId, businessId])
   calls                 CallLog[]
+  smsNotifications      SmsNotification[]
   @@unique([id, businessId])
   @@unique([bookingRequestId, businessId])
   @@index([businessId, startTime, endTime])
   @@index([retellCallId])
+}
+
+model SmsNotification {
+  id            String @id @default(uuid())
+  appointmentId String
+  businessId    String
+  eventKey      String
+  recipient     String
+  body          String
+  retellCallId  String?
+  state         SmsState @default(PENDING)
+  twilioSid     String?
+  errorCode     String?
+  claimedAt     DateTime? @db.Timestamptz(3)
+  completedAt   DateTime? @db.Timestamptz(3)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  appointment   Appointment @relation(fields: [appointmentId, businessId], references: [id, businessId])
+  @@unique([appointmentId, eventKey])
+  @@index([state, createdAt])
 }
 
 model BookingAttempt {
