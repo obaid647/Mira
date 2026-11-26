@@ -26,8 +26,17 @@ const envSchema = z.object({
   BOOKING_LOCK_WAIT_MS: z.coerce.number().int().min(0).max(5000).default(2000),
   STORE_TRANSCRIPTS: bool.default(false),
   STORE_RECORDINGS: bool.default(false),
-  SMS_ENABLED: z.literal('false').default('false'),
+  SMS_ENABLED: bool.default(false),
+  TWILIO_ACCOUNT_SID: optionalSecret,
+  TWILIO_AUTH_TOKEN: optionalSecret,
+  TWILIO_PHONE_NUMBER: optionalSecret,
 }).superRefine((v, ctx) => {
+  if (v.SMS_ENABLED) {
+    for (const field of ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_PHONE_NUMBER'] as const) {
+      if (!v[field]) ctx.addIssue({ code: 'custom', path: [field], message: 'Required when SMS_ENABLED=true' });
+    }
+    if (v.TWILIO_PHONE_NUMBER && !/^\+[1-9]\d{7,14}$/.test(v.TWILIO_PHONE_NUMBER)) ctx.addIssue({ code: 'custom', path: ['TWILIO_PHONE_NUMBER'], message: 'Use an E.164 phone number' });
+  }
   const port = new URL(v.DATABASE_URL).port;
   if (port === '6543') ctx.addIssue({ code: 'custom', path: ['DATABASE_URL'], message: 'Use a direct connection or session pooler for advisory locks' });
   if (v.NODE_ENV === 'production' && !v.DATABASE_SSL) ctx.addIssue({ code: 'custom', path: ['DATABASE_SSL'], message: 'Production requires verified TLS' });
