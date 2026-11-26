@@ -27,10 +27,12 @@ Verify:
 4. `check_availability` queries the real dedicated Calendar and offers only returned slots.
 5. The caller selects a slot and supplies sample name, phone and service address.
 6. `create_appointment` rechecks availability, inserts the event and saves the booking.
-7. The agent confirms only after the successful API result. No SMS is offered.
+7. The agent confirms only after the successful API result. Ask for permission to text the verified booking number; only explicit agreement is passed as `sms_consent=true`. With SMS enabled, explain that a confirmation will be attempted after the call, without claiming delivery.
 8. After the call ends and analysis arrives, the signed webhook stores status, summary and appointment association.
 
 In Google Calendar, open the event and verify its sample marker, start/end, timezone, location and customer details. In Supabase, check `Customer`, `BookingAttempt` (`CONFIRMED`), `Appointment`, `CallLog` and `WebhookReceipt`. Expect exactly one event and appointment per request ID. Do not paste customer data or credentials into debugging reports.
+
+For a consented SMS test, apply migrations and configure `SMS_ENABLED=true` with the three Twilio variables. Use a test phone you control and an SMS-capable Twilio number. Verify one `SmsNotification` is pending during the call, then becomes `ACCEPTED` with a SID after hangup (normally within the next five-second scan). Check the handset separately to verify delivery. Repeat the booking request and webhook: no second SMS should be submitted. Declined or omitted consent must create no notification. A failed SMS leaves the appointment confirmed; missing end evidence leaves the notification pending. Automated tests use a fake sender and never send real texts.
 
 ## Failure calls
 

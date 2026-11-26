@@ -1,1 +1,3 @@
-Twilio carries inbound voice through the manually configured Retell SIP trunk. This backend does not provision numbers or handle audio. See ../../../../docs/retell-setup.md. SMS is deferred.
+Twilio carries inbound voice through the manually configured Retell SIP trunk. This backend does not provision numbers or handle audio. See [Retell setup](../../../docs/retell-setup.md).
+
+`TwilioSmsSender.sendSms({to, body})` sends SMS through the Node SDK using `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER`. It has an eight-second socket timeout and automatic retries disabled. Use it through the [notification dispatcher](../../modules/notifications/README.md), which enforces consent, call completion and a durable single-attempt claim. A returned SID indicates acceptance, not delivery.

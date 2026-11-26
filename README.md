@@ -31,6 +31,8 @@ Repeated tool calls must not create duplicate appointments. The backend uses ide
 
 The current focus is a testable inbound call that verifies a service, offers live availability, books one appointment, saves the customer and booking, and records the completed call. Automated tests cover backend behavior; successful real-provider integration still requires configured accounts and an end-to-end phone test.
 
+With SMS enabled, explicit caller consent queues a Twilio booking confirmation after the call ends. Repeated booking requests and lifecycle webhooks share one durable notification and cannot submit duplicate confirmations. SMS failures leave saved appointments confirmed. The reusable sender can support future appointment notifications; rescheduling, cancellation and reminder scheduling are not implemented yet.
+
 The MVP does not include a frontend dashboard, subscriptions, automated onboarding, automatic phone-number provisioning, CRM integrations, multiple technician schedules, or appointment rescheduling and cancellation. These remain outside the current implementation.
 
 ## Explore the project

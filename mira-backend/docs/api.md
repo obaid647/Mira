@@ -63,7 +63,7 @@ POST `/api/retell/create-appointment`:
 
 This flat example is for manual API-key-authorized testing, where the tester supplies a stable `booking_request_id`. Live Retell requests must use a signed `{name, call, args}` envelope with **Payload: args only OFF**. For those requests, omit `booking_request_id`: the server derives it from the verified call ID, business, and a server-managed counter persisted in `BookingAttempt`. A legacy supplied ID is validated and discarded, so a model cannot change the idempotency key. See [Retell configuration](retell-setup.md#server-owned-appointment-identifiers) for counter and retry rules. Signed args-only bookings are rejected.
 
-Phone numbers normalize to E.164; Canadian local numbers may be supplied. The backend computes the end time from the service. `sms_consent` is accepted for contract compatibility but performs no SMS action. Backend Zod enforces string limits and valid offset-bearing ISO timestamps even when Retell uses the simplified parameter schema.
+Phone numbers normalize to E.164; Canadian local numbers may be supplied. The backend computes the end time from the service. `sms_consent` defaults to false and must be explicitly true to queue a booking confirmation when SMS is enabled. Signed Retell bookings wait for `call_ended` or `call_analyzed`; flat manual API bookings send after persistence. Identical retries reuse the notification and cannot cause another send attempt. SMS failures do not change a successful booking response; the response confirms the appointment, not SMS delivery. Backend Zod enforces string limits and valid offset-bearing ISO timestamps even when Retell uses the simplified parameter schema.
 
 Confirmed response:
 

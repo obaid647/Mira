@@ -59,7 +59,7 @@ All function endpoints use `POST /api/retell/<function-name-with-hyphens>` and r
 - `create-appointment`
 - `create-lead`
 
-See [API examples](docs/api.md) and the five JSON parameter schemas in `docs/retell-functions/`. SMS is deferred; there is no `send-sms` action. The agent must not offer or claim SMS delivery.
+See [API examples](docs/api.md) and the five JSON parameter schemas in `docs/retell-functions/`. Booking confirmations use the Twilio Node SDK when `SMS_ENABLED=true` and `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER` are configured. Keep your Twilio number in E.164 format. Explicit `sms_consent=true` queues one confirmation; Retell bookings send only after a signed call-end event, while manual API bookings send after saving. The agent should ask permission and explain that a text will be attempted after the call, without claiming delivery. See [notification behavior and failure handling](src/modules/notifications/README.md).
 
 ## Booking and recovery
 
@@ -77,4 +77,6 @@ This command may create a missing event after rechecking availability, or save a
 
 Railway: select Node 24, install with `npm ci`, build with `npm run build`, use `npm run db:deploy` as the deployment migration command, and start with `npm start`. Set secrets as environment variables, bind the supplied `PORT`, and use `/ready` for readiness. Seed the demo manually once; do not reseed automatically on every deployment. Use a direct PostgreSQL connection or Supabase **session** pooler, never the transaction pooler for these session locks.
 
-This MVP excludes dashboards, billing, onboarding, number provisioning, agent creation, RAG, queues, CRM, rescheduling/cancellation, and multiple technician calendars. The supplied PDF is a broader roadmap, not an additional implementation instruction.
+Apply migrations before starting this version; the SMS dispatcher scans durable pending notifications on startup and every five seconds. Failed or uncertain attempts are not automatically resent. Existing `SMS_ENABLED=true` settings are supported; the default remains false.
+
+This MVP excludes dashboards, billing, onboarding, number provisioning, agent creation, RAG, external queue infrastructure, CRM, rescheduling/cancellation, scheduled reminders, and multiple technician calendars. The supplied PDF is a broader roadmap, not an additional implementation instruction.
