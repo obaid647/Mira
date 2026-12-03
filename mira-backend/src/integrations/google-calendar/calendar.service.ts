@@ -22,16 +22,22 @@ export class GoogleCalendar implements Calendar {
   private async client(b: Business) {
     if (!b.calendarId) throw calendarUnavailable();
     const credentials = await this.credentials.resolve(b.id);
+    if (credentials.calendarId !== undefined && (credentials.calendarId !== b.calendarId || credentials.googleSubject !== b.googleSubject)) throw calendarUnavailable();
     const auth = new OAuth2Client(credentials.clientId, credentials.clientSecret);
     auth.setCredentials({ refresh_token: credentials.refreshToken });
     auth.transporter.defaults = { ...auth.transporter.defaults, timeout: this.timeoutMs, retry: false };
-    return calendar({ version: 'v3', auth });
+    const api = calendar({ version: 'v3', auth });
+    const failed = async (error: unknown) => {
+      const body = (error as { response?: { data?: { error?: unknown } } })?.response?.data;
+      if (status(error) === 401 || body?.error === 'invalid_grant') await credentials.onAuthError?.();
+    };
+    return { api, failed };
   }
   async busy(b: Business, range: Interval): Promise<Interval[]> {
     try {
-      const api = await this.client(b);
+      const { api, failed } = await this.client(b);
       const response = await withDeadline(api.freebusy.query({ requestBody: { timeMin: range.start.toISOString(), timeMax: range.end.toISOString(),
-        timeZone: b.timezone, items: [{ id: b.calendarId! }] } }, { timeout: this.timeoutMs, retry: false }), this.timeoutMs, calendarUnavailable);
+        timeZone: b.timezone, items: [{ id: b.calendarId! }] } }, { timeout: this.timeoutMs, retry: false }).catch(async error => { await failed(error); throw error; }), this.timeoutMs, calendarUnavailable);
       const calendar = response.data.calendars?.[b.calendarId!];
       if (!calendar || calendar.errors?.length || !Array.isArray(calendar.busy)) throw calendarUnavailable();
       return calendar.busy.map(item => {
@@ -43,14 +49,16 @@ export class GoogleCalendar implements Calendar {
   }
   async get(b: Business, eventId: string): Promise<CalendarEvent | null> {
     try {
-      const api = await this.client(b);
-      const response = await withDeadline(api.events.get({ calendarId: b.calendarId!, eventId }, { timeout: this.timeoutMs, retry: false }), this.timeoutMs, calendarUnavailable);
+      const { api, failed } = await this.client(b);
+      const response = await withDeadline(api.events.get({ calendarId: b.calendarId!, eventId }, { timeout: this.timeoutMs, retry: false }).catch(async error => { await failed(error); throw error; }), this.timeoutMs, calendarUnavailable);
       return decodeEvent(response.data);
     } catch (error) { if (status(error) === 404) return null; throw calendarUnavailable(); }
   }
   async insert(b: Business, service: Service, a: Attempt): Promise<CalendarEvent> {
     let api: calendar_v3.Calendar;
-    try { api = await this.client(b); } catch { throw new CalendarWriteError(true); }
+    let failed: (error: unknown) => Promise<void>;
+    try { ({ api, failed } = await this.client(b)); } catch { throw new CalendarWriteError(true); }
+    if (a.businessId !== b.id || a.calendarId !== b.calendarId || a.googleSubject !== b.googleSubject) throw new CalendarWriteError(true);
     try {
       const response = await withDeadline(api.events.insert({ calendarId: a.calendarId, sendUpdates: 'none', requestBody: {
         id: a.eventId, summary: `${b.isSampleData ? '[SAMPLE DATA] ' : ''}${b.name}: ${service.name}`,
@@ -61,6 +69,7 @@ export class GoogleCalendar implements Calendar {
       } }, { timeout: this.timeoutMs, retry: false }), this.timeoutMs, () => new CalendarWriteError(false));
       return decodeEvent(response.data);
     } catch (error) {
+      await failed(error);
       if (status(error) === 409) {
         try { const existing = await this.get(b, a.eventId); if (existing) return existing; } catch { /* retain uncertain reservation */ }
         throw new CalendarWriteError(false);
