@@ -8,20 +8,18 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-  API_KEY: z.string().min(32),
-  DEMO_BUSINESS_ID: z.string().min(1).default('demo-business'),
+  OPERATOR_API_KEY: z.string().min(32),
   CORS_ORIGINS: z.string().default('').transform(v => v.split(',').map(s => s.trim()).filter(Boolean)),
   DATABASE_URL: pgUrl,
   DIRECT_URL: pgUrl.optional(),
   DATABASE_SSL: bool.default(true),
   DATABASE_CA_BASE64: optionalSecret,
-  RETELL_AGENT_ID: optionalSecret,
   RETELL_API_KEY: optionalSecret,
   GOOGLE_CLIENT_ID: optionalSecret,
   GOOGLE_CLIENT_SECRET: optionalSecret,
-  GOOGLE_REFRESH_TOKEN: optionalSecret,
-  GOOGLE_CALENDAR_ID: optionalSecret,
-  GOOGLE_REDIRECT_URI: z.url().default('http://localhost:3005/oauth2callback'),
+  GOOGLE_TOKEN_ENCRYPTION_KEYS: optionalSecret,
+  GOOGLE_TOKEN_ACTIVE_KEY_ID: optionalSecret,
+  GOOGLE_REDIRECT_URI: z.url().default('http://localhost:3000/api/oauth/google/callback'),
   CALENDAR_TIMEOUT_MS: z.coerce.number().int().min(1000).max(15000).default(8000),
   BOOKING_LOCK_WAIT_MS: z.coerce.number().int().min(0).max(5000).default(2000),
   STORE_TRANSCRIPTS: bool.default(false),
@@ -40,8 +38,16 @@ const envSchema = z.object({
   const port = new URL(v.DATABASE_URL).port;
   if (port === '6543') ctx.addIssue({ code: 'custom', path: ['DATABASE_URL'], message: 'Use a direct connection or session pooler for advisory locks' });
   if (v.NODE_ENV === 'production' && !v.DATABASE_SSL) ctx.addIssue({ code: 'custom', path: ['DATABASE_SSL'], message: 'Production requires verified TLS' });
-  const google = [v.GOOGLE_CLIENT_ID, v.GOOGLE_CLIENT_SECRET, v.GOOGLE_CALENDAR_ID];
-  if ((google.some(Boolean) || v.GOOGLE_REFRESH_TOKEN) && !google.every(Boolean)) ctx.addIssue({ code: 'custom', path: ['GOOGLE_CLIENT_ID'], message: 'Configure Google client ID, client secret and calendar ID together; the helper supplies the local refresh token' });
+  const google = [v.GOOGLE_CLIENT_ID, v.GOOGLE_CLIENT_SECRET, v.GOOGLE_TOKEN_ENCRYPTION_KEYS, v.GOOGLE_TOKEN_ACTIVE_KEY_ID];
+  if (google.some(Boolean) && !google.every(Boolean)) ctx.addIssue({ code: 'custom', path: ['GOOGLE_CLIENT_ID'], message: 'Configure Google client credentials and encryption keyring together' });
+  if (v.GOOGLE_TOKEN_ENCRYPTION_KEYS) {
+    try {
+      const keys: unknown = JSON.parse(v.GOOGLE_TOKEN_ENCRYPTION_KEYS);
+      if (!keys || typeof keys !== 'object' || Array.isArray(keys) || !Object.hasOwn(keys, v.GOOGLE_TOKEN_ACTIVE_KEY_ID!)) throw new Error();
+      for (const key of Object.values(keys)) if (typeof key !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(key) || Buffer.from(key, 'base64').length !== 32) throw new Error();
+    } catch { ctx.addIssue({ code: 'custom', path: ['GOOGLE_TOKEN_ENCRYPTION_KEYS'], message: 'Use a JSON keyring of base64-encoded 32-byte keys with a valid active key ID' }); }
+  }
+  if (v.NODE_ENV === 'production' && !v.GOOGLE_REDIRECT_URI.startsWith('https://')) ctx.addIssue({ code: 'custom', path: ['GOOGLE_REDIRECT_URI'], message: 'Production OAuth requires HTTPS' });
 });
 export type Env = z.infer<typeof envSchema>;
 export function parseEnv(input: NodeJS.ProcessEnv): Env { return envSchema.parse(input); }
