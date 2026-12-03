@@ -42,7 +42,7 @@ export async function occupied(store: Store, calendar: Calendar, b: Business, ra
   if (!b.calendarId) throw calendarUnavailable();
   const extra = (b.bufferBeforeMinutes + b.bufferAfterMinutes) * 60000;
   const queryRange = { start: new Date(range.start.getTime() - extra), end: new Date(range.end.getTime() + extra) };
-  const [busy, reservations] = await Promise.all([calendar.busy(b, queryRange), store.reservations(b.calendarId, queryRange, exclude)]);
+  const [busy, reservations] = await Promise.all([calendar.busy(b, queryRange), store.reservations(b.id, b.calendarId, queryRange, exclude)]);
   return [...busy.map(v => reserved(b, v)), ...reservations];
 }
 export class AvailabilityService {

@@ -27,7 +27,7 @@ export class AppointmentService {
   }
   private verifyAttempt(a: Attempt, b: Business, fp: string, context?: CallContext) {
     if (a.businessId !== b.id || a.fingerprint !== fp || a.retellCallId !== (context?.callId ?? null)) throw new AppError('IDEMPOTENCY_CONFLICT', 'Please use a new identifier for a different booking attempt.', 409);
-    if (a.state !== 'CONFIRMED' && a.calendarId !== b.calendarId) throw recoveryError();
+    if (a.state !== 'CONFIRMED' && (a.calendarId !== b.calendarId || a.googleSubject !== b.googleSubject)) throw recoveryError();
   }
   private async callInput(input: CallBookingInput, b: Business, context: CallContext): Promise<BookingInput> {
     // Called only while holding the calendar lock. The existing journal is the durable counter.
@@ -58,41 +58,44 @@ export class AppointmentService {
     return result;
   }
   private async createBooking(input: BookingInput | CallBookingInput, context?: CallContext) {
+    return this.lock.withBusinessLock(input.business_id, async (_assertHeld, calendarLock) => this.createForBusiness(input, context, calendarLock));
+  }
+  private async createForBusiness(input: BookingInput | CallBookingInput, context: CallContext | undefined, calendarLock: <R>(calendarId: string, fn: (assertHeld: () => void) => Promise<R>) => Promise<R>) {
     if (context) {
       const parsed = retellBookingSchema.parse(input);
       const normalized = { ...parsed, appointment_start: new Date(parsed.appointment_start).toISOString() };
       const b = await requireBusiness(this.store, normalized.business_id);
       if (!b.calendarId) throw calendarUnavailable();
-      return this.lock.withLock(b.calendarId, async assertHeld => {
+      return calendarLock(b.calendarId, async assertHeld => {
         const assigned = await this.callInput(normalized, b, context);
         assertHeld();
         return this.createLocked(assigned, b, context, assertHeld);
       });
     }
-    // Flat requests are an API-key-authorized manual testing contract, not Retell call context.
+    // Flat requests carry tenant-scoped credentials; their stable IDs belong to that business.
     const parsed = bookingSchema.parse(input);
     const normalized = { ...parsed, appointment_start: new Date(parsed.appointment_start).toISOString() };
     const fp = fingerprint(normalized);
     const b = await requireBusiness(this.store, normalized.business_id);
-    const existing = await this.store.attempt(normalized.booking_request_id);
+    const existing = await this.store.attempt(normalized.booking_request_id, b.id);
     if (existing) {
       this.verifyAttempt(existing, b, fp, context);
       if (existing.state === 'CONFIRMED') {
-        const appointment = await this.store.appointment(existing.bookingRequestId);
+        const appointment = await this.store.appointment(existing.bookingRequestId, b.id);
         if (!appointment) throw recoveryError();
         return this.confirmation(appointment, b);
       }
     }
     if (!b.calendarId) throw calendarUnavailable();
-    return this.lock.withLock(b.calendarId, assertHeld => this.createLocked(normalized, b, undefined, assertHeld));
+    return calendarLock(b.calendarId, assertHeld => this.createLocked(normalized, b, undefined, assertHeld));
   }
   private async createLocked(input: BookingInput, b: Business, context: CallContext | undefined, assertHeld: () => void) {
     const fp = fingerprint(input);
-    let a = await this.store.attempt(input.booking_request_id);
+    let a = await this.store.attempt(input.booking_request_id, b.id);
     if (a) {
       this.verifyAttempt(a, b, fp, context);
       if (a.state === 'CONFIRMED') {
-        const appointment = await this.store.appointment(a.bookingRequestId);
+        const appointment = await this.store.appointment(a.bookingRequestId, b.id);
         if (!appointment) throw recoveryError();
         return this.confirmation(appointment, b);
       }
@@ -104,7 +107,7 @@ export class AppointmentService {
       const padded = reserved(b, slot);
       assertHeld();
       a = await this.store.prepare({ bookingRequestId: input.booking_request_id, businessId: b.id, serviceId: s.id,
-        calendarId: b.calendarId!, eventId: eventId(b.id, input.booking_request_id), fingerprint: fp, snapshot: input,
+        calendarId: b.calendarId!, googleSubject: b.googleSubject, eventId: eventId(b.id, input.booking_request_id), fingerprint: fp, snapshot: input,
         startTime: slot.start, endTime: slot.end, reservedStart: padded.start, reservedEnd: padded.end, retellCallId: context?.callId ?? null }, context);
     }
     const appointment = await this.execute(b, s, a, assertHeld);
@@ -133,17 +136,17 @@ export class AppointmentService {
     } catch (error) {
       // Never free an uncertain insert reservation merely because a subsequent GET returned 404.
       if (uncertain) throw recoveryError();
-      await this.store.markAttempt(a.bookingRequestId, 'FAILED', error instanceof AppError ? error.code : 'BOOKING_FAILED');
+      await this.store.markAttempt(a.bookingRequestId, b.id, 'FAILED', error instanceof AppError ? error.code : 'BOOKING_FAILED');
       throw error;
     }
     assertHeld();
-    await this.store.markAttempt(a.bookingRequestId, 'INSERTING');
+    await this.store.markAttempt(a.bookingRequestId, b.id, 'INSERTING');
     assertHeld();
     let event: CalendarEvent;
     try { event = await this.calendar.insert(b, s, a); }
     catch (error) {
       if (!uncertain && error instanceof CalendarWriteError && error.definitive) {
-        await this.store.markAttempt(a.bookingRequestId, 'FAILED', error.code);
+        await this.store.markAttempt(a.bookingRequestId, b.id, 'FAILED', error.code);
         throw error;
       }
       throw recoveryError();
@@ -153,20 +156,22 @@ export class AppointmentService {
     try { return await this.store.confirm(a, this.notifications?.enabled); } catch { throw recoveryError(); }
   }
   async reconcile(a: Attempt) {
-    const b = await requireBusiness(this.store, a.businessId);
-    if (b.calendarId !== a.calendarId) throw recoveryError();
-    await this.lock.withLock(a.calendarId, async assertHeld => {
-      const current = await this.store.attempt(a.bookingRequestId);
-      if (!current || current.state === 'FAILED') return;
-      if (current.state === 'CONFIRMED') return;
-      // Retrieval comes before active-service checks: recover a created event even if the service was disabled later.
-      if (current.state === 'INSERTING') {
-        const found = await this.calendar.get(b, current.eventId);
-        assertHeld();
-        if (found) { this.verifyEvent(found, current); await this.store.confirm(current, this.notifications?.enabled); return; }
-      }
-      const service = await requireService(this.store, b.id, current.serviceId);
-      await this.execute(b, service, current, assertHeld);
+    await this.lock.withBusinessLock(a.businessId, async (_assertHeld, calendarLock) => {
+      const b = await requireBusiness(this.store, a.businessId);
+      if (b.calendarId !== a.calendarId || a.googleSubject !== b.googleSubject) throw recoveryError();
+      await calendarLock(a.calendarId, async assertHeld => {
+        const current = await this.store.attempt(a.bookingRequestId, b.id);
+        if (!current || current.state === 'FAILED' || current.state === 'CONFIRMED') return;
+        if (current.googleSubject !== b.googleSubject || current.calendarId !== b.calendarId) throw recoveryError();
+        // Recover a created event even if the service was disabled later.
+        if (current.state === 'INSERTING') {
+          const found = await this.calendar.get(b, current.eventId);
+          assertHeld();
+          if (found) { this.verifyEvent(found, current); await this.store.confirm(current, this.notifications?.enabled); return; }
+        }
+        const service = await requireService(this.store, b.id, current.serviceId);
+        await this.execute(b, service, current, assertHeld);
+      });
     });
     this.wakeNotifications();
   }

@@ -6,30 +6,42 @@ export function advisoryKey(value: string): string { return createHash('sha256')
 export class PostgresBookingLock implements BookingLock {
   constructor(private pool: Pool, private waitMs: number) {}
   async withLock<T>(calendarId: string, operation: (assertHeld: () => void) => Promise<T>): Promise<T> {
+    return this.session('calendar:' + calendarId, assertHeld => operation(assertHeld));
+  }
+  async withBusinessLock<T>(businessId: string, operation: (assertHeld: () => void, calendarLock: <R>(calendarId: string, fn: (assertHeld: () => void) => Promise<R>) => Promise<R>) => Promise<T>): Promise<T> {
+    return this.session('business:' + businessId, operation);
+  }
+  private async session<T>(resource: string, operation: (assertHeld: () => void, calendarLock: <R>(calendarId: string, fn: (assertHeld: () => void) => Promise<R>) => Promise<R>) => Promise<T>): Promise<T> {
     let client: PoolClient;
     try { client = await this.pool.connect(); } catch { throw new AppError('BOOKING_FAILED', 'Booking is temporarily unavailable.', 503); }
     let held = false;
     let broken = false;
     const onError = () => { broken = true; };
     client.on('error', onError);
-    const key = advisoryKey('calendar:' + calendarId);
+    const keys: string[] = [];
     const assertHeld = () => { if (broken || !held) throw new AppError('BOOKING_RECONCILIATION_REQUIRED', 'I cannot confirm that booking yet. Please leave a message.', 503); };
-    try {
+    const acquire = async (resource: string) => {
+      const key = advisoryKey(resource);
       const deadline = Date.now() + this.waitMs;
       do {
         let result;
         try { result = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1::bigint) AS locked', [key]); }
         catch { broken = true; throw new AppError('BOOKING_FAILED', 'Booking is temporarily unavailable.', 503); }
-        held = result.rows[0]?.locked ?? false;
-        if (held) break;
+        const acquired = result.rows[0]?.locked ?? false;
+        if (acquired) { keys.push(key); held = true; break; }
         if (Date.now() >= deadline) throw new AppError('BOOKING_IN_PROGRESS', 'Another booking is being checked. Please try again shortly.', 409);
         await new Promise(resolve => setTimeout(resolve, 50));
-      } while (!held);
+      } while (true);
+    };
+    try {
+      await acquire(resource);
       assertHeld();
-      return await operation(assertHeld);
+      const result = await operation(assertHeld, async (calendarId, fn) => { assertHeld(); await acquire('calendar:' + calendarId); assertHeld(); return fn(assertHeld); });
+      assertHeld();
+      return result;
     } finally {
       if (held && !broken) {
-        try { const result = await client.query<{ unlocked: boolean }>('SELECT pg_advisory_unlock($1::bigint) AS unlocked', [key]); broken = !result.rows[0]?.unlocked; }
+        try { for (const key of keys.reverse()) { const result = await client.query<{ unlocked: boolean }>('SELECT pg_advisory_unlock($1::bigint) AS unlocked', [key]); if (!result.rows[0]?.unlocked) broken = true; } }
         catch { broken = true; }
       }
       client.removeListener('error', onError);
