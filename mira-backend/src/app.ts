@@ -15,8 +15,13 @@ import { errorHandler } from './middleware/errors.js';
 import { AppError } from './utils/errors.js';
 import { docsRoutes } from './docs/docs.routes.js';
 import type { BookingNotifications } from './modules/notifications/notification.service.js';
-export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications }
-export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications }: AppDependencies) {
+import type { PrismaClient } from './generated/prisma/client.js';
+import { operatorRoutes } from './modules/businesses/operator.routes.js';
+import { GoogleConnectionService } from './integrations/google-calendar/oauth.service.js';
+import { OfficialGoogleOAuth, type GoogleOAuthProvider } from './integrations/google-calendar/oauth.provider.js';
+import { googleConnectionRoutes, googleCallbackQuery } from './integrations/google-calendar/oauth.routes.js';
+export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications; db?: PrismaClient; googleOAuth?: GoogleOAuthProvider }
+export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications, db, googleOAuth }: AppDependencies) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -44,7 +49,17 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
     catch { logger.error({ code: 'SMS_WAKE_FAILED' }, 'SMS dispatcher wake failed; pending notifications remain queued'); }
     res.status(204).end();
   });
-  app.use(docsRoutes(env.DEMO_BUSINESS_ID, now()));
+  if (db) {
+    const connections = new GoogleConnectionService(db, lock, googleOAuth ?? new OfficialGoogleOAuth(env), env, now);
+    app.use('/api/operator/businesses', operatorRoutes(env, store, db, lock));
+    app.use('/api/businesses/:businessId/google-calendar', googleConnectionRoutes(env, store, connections));
+    app.get('/api/oauth/google/callback', async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
+      const query = googleCallbackQuery.parse(req.query);
+      res.json(await connections.callback(query.state, query.code, Boolean(query.error)));
+    });
+  }
+  app.use(docsRoutes('YOUR_BUSINESS_ID', now()));
   app.use((_req, _res, next) => next(new AppError('NOT_FOUND', 'Endpoint not found.', 404)));
   app.use(errorHandler(logger));
   return app;

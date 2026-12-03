@@ -5,6 +5,7 @@ import { serviceInput } from '../modules/services/service.schema.js';
 import { availabilitySchema, bookingSchema } from '../modules/appointments/appointment.schema.js';
 import { leadSchema } from '../modules/leads/lead.schema.js';
 import { webhookPayloadSchema } from '../modules/calls/call.webhook.js';
+import { managementPaths, managementSchemas } from './management.openapi.js';
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const jsonResponse = (name: string, description: string) => ({
@@ -54,8 +55,8 @@ export function createOpenApiDocument(businessId: string, now: Date) {
     info: {
       title: 'Mira API', version: '0.1.0',
       description: [
-        'Direct endpoint testing: click **Authorize**, enter your API_KEY as the x-api-key value (no prefix), then choose **Try it out → Execute**.',
-        'Function examples use flat JSON for the configured demo business. Sample service IDs and contact details must be adjusted for your catalog.',
+        'Direct endpoint testing: enter a business tools credential as x-api-key and replace YOUR_BUSINESS_ID in examples. Operator and management credentials have separate permissions.',
+        'Function examples use flat JSON with a business placeholder. Replace service IDs and contact details using that business catalog. Signed Retell calls must first retrieve business information.',
         'Start with business information and service verification. For availability, choose a future date within the business booking window; the example is the next weekday in America/Toronto. Copy an exact available_slots[].start into the appointment request.',
         '**Creating appointments and leads performs real writes.** A booking can create a Google Calendar event. Use a new booking_request_id or lead_request_id for each new operation; keep the ID and payload unchanged when retrying. With SMS enabled, explicit sms_consent=true queues a confirmation; manual API bookings send after saving and Retell bookings wait for call completion.',
         'Live Retell function calls use the same API key plus x-retell-signature and a signed {name, call, args} envelope. The name uses underscores (for example create_appointment); call contains call_id, agent_id, and optionally from_number. Send the flat fields inside args. Omit booking_request_id for signed bookings: the server assigns it from verified call context; a legacy supplied ID is validated and ignored. Signed args-only bookings are rejected. Swagger examples use the manual flat contract.',
@@ -69,6 +70,7 @@ export function createOpenApiDocument(businessId: string, now: Date) {
       { name: 'Webhooks', description: 'Retell-signed events; an API key cannot replace a signature.' },
     ],
     paths: {
+      ...managementPaths,
       '/health': { get: {
         tags: ['Health'], operationId: 'health', summary: 'Check process health', security: [],
         responses: { '200': jsonResponse('Health', 'Process is running; no provider calls are made.') },
@@ -113,7 +115,7 @@ export function createOpenApiDocument(businessId: string, now: Date) {
       ) },
       '/api/webhooks/retell': { post: {
         tags: ['Webhooks'], operationId: 'retellWebhook', summary: 'Receive a signed Retell call event',
-        description: 'Requires a genuine x-retell-signature for the exact JSON bytes sent, using the configured Retell secret, with a timestamp within five minutes. Swagger does not generate signatures; an API key alone will not authorize this request. Supported events are call_started, call_ended, and call_analyzed; other valid signed events are acknowledged without processing. The agent must map to the configured demo business.',
+        description: 'Requires a genuine x-retell-signature for the exact JSON bytes, with a timestamp within five minutes. API keys do not authorize webhooks. The agent and inbound number must map to the same business; existing call ownership cannot change.',
         security: [{ RetellSignature: [] }],
         requestBody: { required: true, content: { 'application/json': { schema: ref('WebhookInput'), example: {
           event: 'call_ended', call: { call_id: 'sample-call', agent_id: 'REPLACE_WITH_CONFIGURED_AGENT_ID', call_status: 'ended' },
@@ -123,10 +125,12 @@ export function createOpenApiDocument(businessId: string, now: Date) {
     },
     components: {
       securitySchemes: {
-        ApiKey: { type: 'apiKey', in: 'header', name: 'x-api-key', description: 'Enter your configured API_KEY without a prefix. Authorized only for the configured demo business.' },
+        ApiKey: { type: 'apiKey', in: 'header', name: 'x-api-key', description: 'A revocable business credential. Tools credentials authorize receptionist endpoints; management credentials authorize only their business calendar lifecycle.' },
+        OperatorKey: { type: 'apiKey', in: 'header', name: 'x-operator-key', description: 'The operator credential for manual provisioning and calendar administration. Cannot execute receptionist tools.' },
         RetellSignature: { type: 'apiKey', in: 'header', name: 'x-retell-signature', description: 'A fresh Retell signature for the exact request body; not your API key or Retell secret.' },
       },
       schemas: {
+        ...managementSchemas,
         BusinessInput: inputSchema(businessInput), ServiceInput: inputSchema(serviceInput),
         AvailabilityInput: inputSchema(availabilitySchema), BookingInput: inputSchema(bookingSchema),
         LeadInput: inputSchema(leadSchema), WebhookInput: inputSchema(webhookPayloadSchema),
@@ -135,7 +139,7 @@ export function createOpenApiDocument(businessId: string, now: Date) {
         BusinessInformation: inputSchema(z.object({
           ...sample, business_id: z.string(), name: z.string(), address: z.string(), phone_number: z.string(),
           timezone: z.string(), operating_hours: hoursSchema, service_area: z.array(z.string()),
-          policies: z.record(z.string(), z.string()), current_local_time: z.iso.datetime({ offset: true }),
+          policies: z.record(z.string(), z.string()), receptionist_instructions: z.string(), current_local_time: z.iso.datetime({ offset: true }),
         })),
         ServiceVerification: inputSchema(verificationResponse),
         Availability: inputSchema(z.object({

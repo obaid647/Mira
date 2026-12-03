@@ -44,10 +44,10 @@ describe('Interactive API documentation', () => {
     const { body: spec } = await request(app).get('/openapi.json');
     expect(spec.openapi).toBe('3.1.0');
     expect(spec.servers).toEqual([{ url: '/', description: 'This backend' }]);
-    expect(Object.keys(spec.paths).sort()).toEqual([
+    expect(Object.keys(spec.paths)).toEqual(expect.arrayContaining([
       '/health', '/ready', '/api/retell/get-business-information', '/api/retell/get-services',
       '/api/retell/check-availability', '/api/retell/create-appointment', '/api/retell/create-lead', '/api/webhooks/retell',
-    ].sort());
+    ]));
     const verifyRefs = (value: unknown) => {
       if (!value || typeof value !== 'object') return;
       for (const [key, child] of Object.entries(value)) {
@@ -65,7 +65,7 @@ describe('Interactive API documentation', () => {
       const operation = item as { get?: { security: object[] }; post?: { security: object[] } };
       if (path.startsWith('/api/retell/')) expect(operation.post?.security).toEqual([{ ApiKey: [] }]);
       else if (path === '/api/webhooks/retell') expect(operation.post?.security).toEqual([{ RetellSignature: [] }]);
-      else expect(operation.get?.security).toEqual([]);
+      else if (path === '/health' || path === '/ready' || path === '/api/oauth/google/callback') expect(operation.get?.security).toEqual([]);
     }
     const serialized = JSON.stringify(spec);
     for (const secret of [env.API_KEY, env.RETELL_API_KEY!, env.DATABASE_URL]) expect(serialized).not.toContain(secret);
@@ -89,7 +89,7 @@ describe('Interactive API documentation', () => {
   it('executes the documented function examples with authentication and an available slot', async () => {
     const { app, env, calendar, store } = setup();
     const { body: spec } = await request(app).get('/openapi.json');
-    const exampleFor = (path: string) => structuredClone(spec.paths[path].post.requestBody.content['application/json'].example);
+    const exampleFor = (path: string) => ({ ...structuredClone(spec.paths[path].post.requestBody.content['application/json'].example), business_id: 'demo-business' });
     for (const name of ['get-business-information', 'get-services', 'check-availability', 'create-appointment', 'create-lead']) {
       const path = `/api/retell/${name}`;
       expect((await request(app).post(path).send(exampleFor(path))).status).toBe(401);
@@ -120,10 +120,10 @@ describe('Interactive API documentation', () => {
     expect((await request(app).post('/api/webhooks/retell').set('x-api-key', env.API_KEY).send({ event: 'call_ended' })).status).toBe(401);
   });
 
-  it('uses the configured demo business in examples without requiring a database lookup', async () => {
-    const env = { ...testEnv(), DEMO_BUSINESS_ID: 'custom-demo' };
+  it('uses a business placeholder in public examples without exposing tenant identifiers', async () => {
+    const env = testEnv();
     const app = createApp({ env, store: new MemoryStore(), calendar: new FakeCalendar(), lock: new MemoryLock(), logger: createLogger('silent'), now });
     const { body: spec } = await request(app).get('/openapi.json');
-    expect(spec.paths['/api/retell/get-business-information'].post.requestBody.content['application/json'].example.business_id).toBe('custom-demo');
+    expect(spec.paths['/api/retell/get-business-information'].post.requestBody.content['application/json'].example.business_id).toBe('YOUR_BUSINESS_ID');
   });
 });
