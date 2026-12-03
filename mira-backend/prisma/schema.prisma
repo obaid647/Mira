@@ -47,6 +47,7 @@ model Business {
   policies             Json
   calendarId           String?
   retellAgentId        String?  @unique
+  receptionistInstructions String @default("")
   isSampleData         Boolean  @default(false)
   minimumNoticeMinutes Int      @default(120)
   bufferBeforeMinutes  Int      @default(0)
@@ -61,6 +62,62 @@ model Business {
   calls                CallLog[]
   leads                Lead[]
   bookingAttempts      BookingAttempt[]
+  apiKeys              BusinessApiKey[]
+  inboundNumbers       BusinessPhoneNumber[]
+  googleConnection     GoogleCalendarConnection?
+  oauthStates          GoogleOAuthState[]
+  webhookReceipts      WebhookReceipt[]
+}
+
+model BusinessApiKey {
+  id         String @id @default(uuid())
+  businessId String
+  label      String
+  kind       String
+  secretHash String @unique
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  revokedAt  DateTime? @db.Timestamptz(3)
+  business   Business @relation(fields: [businessId], references: [id])
+  oauthStates GoogleOAuthState[]
+  @@unique([id, businessId])
+  @@index([businessId])
+}
+
+model BusinessPhoneNumber {
+  number     String @id
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id])
+  @@index([businessId])
+}
+
+model GoogleCalendarConnection {
+  id                  String @id @default(uuid())
+  businessId          String @unique
+  googleSubject       String? @unique
+  accountEmail        String?
+  selectedCalendarId  String? @unique
+  scopes              String[]
+  status              String @default("DISCONNECTED")
+  encryptedToken      String?
+  version             Int @default(0)
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+  business            Business @relation(fields: [businessId], references: [id])
+}
+
+model GoogleOAuthState {
+  stateHash    String @id
+  businessId   String
+  credentialId String?
+  operatorHash String?
+  version      Int
+  encryptedVerifier String
+  nonce        String
+  expiresAt    DateTime @db.Timestamptz(3)
+  consumedAt   DateTime? @db.Timestamptz(3)
+  business     Business @relation(fields: [businessId], references: [id])
+  credential   BusinessApiKey? @relation(fields: [credentialId, businessId], references: [id, businessId], onDelete: Restrict, onUpdate: Cascade)
+  @@index([expiresAt])
 }
 
 model Service {
@@ -107,7 +164,7 @@ model Appointment {
   problemDescription    String
   status                AppointmentStatus @default(CONFIRMED)
   googleCalendarEventId String   @unique
-  bookingRequestId      String   @unique
+  bookingRequestId      String
   retellCallId          String?
   createdAt             DateTime @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime @updatedAt @db.Timestamptz(3)
@@ -143,11 +200,12 @@ model SmsNotification {
 }
 
 model BookingAttempt {
-  bookingRequestId String @id
+  bookingRequestId String
   businessId      String
   customerId      String
   serviceId       String
   calendarId      String
+  googleSubject   String?
   eventId         String @unique
   fingerprint     String
   snapshot        Json
@@ -164,6 +222,7 @@ model BookingAttempt {
   customer        Customer @relation(fields: [customerId, businessId], references: [id, businessId])
   service         Service @relation(fields: [serviceId, businessId], references: [id, businessId])
   appointment     Appointment?
+  @@id([businessId, bookingRequestId])
   @@unique([bookingRequestId, businessId])
   @@index([calendarId, state, reservedStart, reservedEnd])
 }
@@ -181,6 +240,7 @@ model CallLog {
   transcript    String?
   recordingUrl  String?
   lifecycleRank Int @default(0)
+  businessInformationRetrievedAt DateTime? @db.Timestamptz(3)
   startedAt     DateTime? @db.Timestamptz(3)
   endedAt       DateTime? @db.Timestamptz(3)
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
@@ -199,12 +259,13 @@ model Lead {
   notes            String
   urgency          Urgency @default(UNKNOWN)
   status           LeadStatus @default(OPEN)
-  leadRequestId    String @unique
+  leadRequestId    String
   fingerprint      String
   retellCallId     String?
   createdAt        DateTime @default(now()) @db.Timestamptz(3)
   business         Business @relation(fields: [businessId], references: [id])
   customer         Customer? @relation(fields: [customerId, businessId], references: [id, businessId])
+  @@unique([businessId, leadRequestId])
   @@index([businessId, createdAt])
 }
 
@@ -212,6 +273,8 @@ model WebhookReceipt {
   id           String @id @default(uuid())
   event        String
   retellCallId String
+  businessId   String
+  business     Business @relation(fields: [businessId], references: [id])
   receivedAt   DateTime @default(now()) @db.Timestamptz(3)
   @@unique([event, retellCallId])
 }

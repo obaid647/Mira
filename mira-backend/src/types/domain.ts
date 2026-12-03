@@ -4,6 +4,7 @@ export interface Business {
   id: string; name: string; phoneNumber: string; address: string; timezone: string;
   operatingHours: Hours; serviceArea: string[]; policies: Record<string, string>;
   calendarId: string | null; retellAgentId: string | null; isSampleData: boolean;
+  receptionistInstructions?: string; googleSubject?: string | null;
   minimumNoticeMinutes: number; bufferBeforeMinutes: number; bufferAfterMinutes: number;
   bookingHorizonDays: number; slotIntervalMinutes: number;
 }
@@ -26,6 +27,7 @@ export interface Interval { start: Date; end: Date }
 export interface Attempt {
   bookingRequestId: string; businessId: string; customerId: string; serviceId: string;
   calendarId: string; eventId: string; fingerprint: string; snapshot: BookingInput;
+  googleSubject?: string | null;
   startTime: Date; endTime: Date; reservedStart: Date; reservedEnd: Date;
   retellCallId: string | null; state: 'PREPARED' | 'INSERTING' | 'CONFIRMED' | 'FAILED'; failureCode: string | null;
 }
@@ -43,19 +45,23 @@ export interface Store {
   ping(): Promise<void>;
   business(id: string): Promise<Business | null>;
   businessByAgent(agentId: string): Promise<Business | null>;
+  businessByNumber(number: string): Promise<Business | null>;
+  apiCredential(hash: string): Promise<{ id: string; businessId: string; kind: string; revokedAt: Date | null } | null>;
+  callContext(businessId: string, context: CallContext, loaded?: boolean): Promise<boolean>;
   services(businessId: string): Promise<Service[]>;
   service(businessId: string, id: string): Promise<Service | null>;
-  attempt(id: string): Promise<Attempt | null>;
+  attempt(id: string, businessId: string): Promise<Attempt | null>;
   callBookingAttempts(businessId: string, callId: string): Promise<Attempt[]>;
-  appointment(id: string): Promise<Appointment | null>;
+  appointment(id: string, businessId: string): Promise<Appointment | null>;
   prepare(attempt: Omit<Attempt, 'customerId' | 'state' | 'failureCode'>, context?: CallContext): Promise<Attempt>;
-  markAttempt(id: string, state: Attempt['state'], failureCode?: string): Promise<void>;
+  markAttempt(id: string, businessId: string, state: Attempt['state'], failureCode?: string): Promise<void>;
   confirm(attempt: Attempt, queueSms?: boolean): Promise<Appointment>;
-  reservations(calendarId: string, range: Interval, excludeRequestId?: string): Promise<Interval[]>;
-  unresolved(): Promise<Attempt[]>;
+  reservations(businessId: string, calendarId: string, range: Interval, excludeRequestId?: string): Promise<Interval[]>;
+  unresolved(businessId: string): Promise<Attempt[]>;
   createLead(input: LeadInput, fingerprint: string, context?: CallContext): Promise<{ id: string }>;
   recordWebhook(update: WebhookUpdate): Promise<void>;
 }
 export interface BookingLock {
   withLock<T>(calendarId: string, operation: (assertHeld: () => void) => Promise<T>): Promise<T>;
+  withBusinessLock<T>(businessId: string, operation: (assertHeld: () => void, calendarLock: <R>(calendarId: string, fn: (assertHeld: () => void) => Promise<R>) => Promise<R>) => Promise<T>): Promise<T>;
 }
