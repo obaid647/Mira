@@ -1,32 +1,13 @@
 import 'dotenv/config';
-import { OAuth2Client } from 'google-auth-library';
-import { createServer } from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, writeFile } from 'node:fs/promises';
-import { z } from 'zod';
-const env = z.object({ GOOGLE_CLIENT_ID: z.string().min(1), GOOGLE_CLIENT_SECRET: z.string().min(1), GOOGLE_REDIRECT_URI: z.url().default('http://localhost:3005/oauth2callback') }).parse(process.env);
-const redirect = new URL(env.GOOGLE_REDIRECT_URI);
-if (redirect.hostname !== 'localhost' || redirect.protocol !== 'http:') throw new Error('The demo authorization helper accepts only an http://localhost redirect.');
-const auth = new OAuth2Client(env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET, redirect.toString());
-auth.transporter.defaults = { timeout: 10000, retry: false };
-const state = randomBytes(24).toString('hex');
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', redirect.origin);
-  if (url.pathname !== redirect.pathname) { res.writeHead(404).end(); return; }
-  const supplied = url.searchParams.get('state') ?? '';
-  if (!/^[a-f0-9]{48}$/.test(supplied) || !timingSafeEqual(Buffer.from(supplied), Buffer.from(state))) { res.writeHead(400).end('Invalid OAuth state.'); return; }
-  const code = url.searchParams.get('code');
-  if (!code) { res.writeHead(400).end('Authorization was not granted. Restart the helper to try again.'); return; }
-  try {
-    const { tokens } = await auth.getToken(code);
-    if (!tokens.refresh_token) throw new Error('Missing refresh token');
-    await writeFile('.oauth-credentials.json', JSON.stringify({ refresh_token: tokens.refresh_token }, null, 2), { mode: 0o600 });
-    await chmod('.oauth-credentials.json', 0o600);
-    res.end('Authorized. Return to your terminal.');
-    console.log('Saved OAuth credentials securely to ignored .oauth-credentials.json. The Calendar adapter reads this file directly; no token copy to .env is needed.');
-    server.close(); clearTimeout(expiry);
-  } catch { res.writeHead(500).end('Authorization failed. Check your Google configuration and local credential-file permissions.'); console.error('OAuth exchange failed; no token was logged.'); }
-});
-const expiry = setTimeout(() => { server.close(); console.error('Authorization timed out. Restart the helper.'); process.exitCode = 1; }, 900000);
-server.listen(Number(redirect.port || 80), '127.0.0.1', () => console.log('Open this URL in your browser:\n' + auth.generateAuthUrl({ access_type: 'offline', prompt: 'consent', state,
-  scope: ['https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.events.freebusy'] })));
+import { businessArgument } from './business-argument.js';
+const businessId = businessArgument();
+if (!process.env.OPERATOR_API_KEY) throw new Error('Configure OPERATOR_API_KEY.');
+const origin = process.env.MIRA_API_ORIGIN ?? 'http://localhost:3000';
+const url = new URL(origin);
+if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('Use HTTPS for a remote API.');
+try {
+  const response = await fetch(new URL(`/api/businesses/${encodeURIComponent(businessId)}/google-calendar/connect`, url), { method: 'POST', headers: { 'x-operator-key': process.env.OPERATOR_API_KEY }, signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error();
+  const result = await response.json() as { authorization_url: string };
+  console.log('Open this private, single-use link within ten minutes:\n' + result.authorization_url);
+} catch { console.error('Could not start OAuth. Check the running API, business ID, operator credential and Google configuration.'); process.exitCode = 1; }

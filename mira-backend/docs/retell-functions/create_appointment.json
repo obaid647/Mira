@@ -3,7 +3,7 @@
   "properties": {
     "business_id": {
       "type": "string",
-      "description": "Use demo-business for the configured sample business."
+      "description": "Use YOUR_BUSINESS_ID for this agent's assigned business."
     },
     "service_id": {
       "type": "string",
