@@ -7,8 +7,9 @@ import { AppError } from '../src/utils/errors.js';
 import { parseEnv } from '../src/config/env.js';
 import { bookingSms } from '../src/modules/notifications/booking-sms.js';
 import type { NotificationStore, PendingSms, SmsResult } from '../src/modules/notifications/notification.repository.js';
+import { secretHash } from '../src/middleware/auth.js';
 export const now = () => new Date('2026-10-11T12:00:00Z');
-export const testEnv = () => parseEnv({ NODE_ENV: 'test', API_KEY: 'test-api-key-that-is-long-enough-123456', DATABASE_URL: 'postgresql://localhost:5432/mira', DATABASE_SSL: 'false', RETELL_API_KEY: 'test-retell-key', RETELL_AGENT_ID: 'agent-demo', LOG_LEVEL: 'silent' });
+export const testEnv = () => ({ ...parseEnv({ NODE_ENV: 'test', OPERATOR_API_KEY: 'test-operator-key-that-is-long-enough-123456', DATABASE_URL: 'postgresql://localhost:5432/mira', DATABASE_SSL: 'false', RETELL_API_KEY: 'test-retell-key', LOG_LEVEL: 'silent' }), API_KEY: 'test-api-key-that-is-long-enough-123456' });
 export const booking = (overrides: Partial<BookingInput> = {}): BookingInput => ({ business_id: 'demo-business', service_id: 'pipe-repair', customer_name: 'Sample Caller', customer_phone: '+15195550123', service_address: '123 Sample Street, Cambridge, ON', appointment_start: '2026-10-12T09:00:00-04:00', problem_description: 'Basement pipe leaking', booking_request_id: 'call-test:booking:1', sms_consent: false, ...overrides });
 export class MemoryStore implements Store, NotificationStore {
   notifications = new Map<string, PendingSms & { appointmentId: string; retellCallId: string | null; state: 'PENDING' | 'CLAIMED' | SmsResult['state']; twilioSid?: string; errorCode?: string }>();
@@ -18,29 +19,40 @@ export class MemoryStore implements Store, NotificationStore {
   customers = new Map<string, { id: string; name: string; phone: string }>();
   leads = new Map<string, { id: string; fingerprint: string; input: LeadInput; callId: string | null }>();
   calls = new Map<string, WebhookUpdate & { appointmentId?: string }>(); receipts = new Set<string>();
+  credentials = new Map([[secretHash(testEnv().API_KEY), { id: 'test-key', businessId: 'demo-business', kind: 'tools', revokedAt: null as Date | null }]]);
+  numbers = new Map<string, string>(); loadedCalls = new Map<string, string>();
   async ping() {}
   async business(id: string) { return this.businesses.get(id) ?? null; }
   async businessByAgent(id: string) { return [...this.businesses.values()].find(b => b.retellAgentId === id) ?? null; }
+  async businessByNumber(number: string) { return this.businesses.get(this.numbers.get(number) ?? '') ?? null; }
+  async apiCredential(hash: string) { return this.credentials.get(hash) ?? null; }
+  async callContext(businessId: string, context: CallContext, loaded = false) {
+    const owner = this.loadedCalls.get(context.callId) ?? this.calls.get(context.callId)?.businessId;
+    if (owner && owner !== businessId) throw new AppError('UNAUTHORIZED', 'Wrong business.', 401);
+    if (loaded) this.loadedCalls.set(context.callId, businessId);
+    return this.loadedCalls.get(context.callId) === businessId;
+  }
   async services(businessId: string) { return this.serviceRecords.filter(s => s.businessId === businessId); }
   async service(businessId: string, id: string) { return this.serviceRecords.find(s => s.businessId === businessId && s.id === id) ?? null; }
-  async attempt(id: string) { const a = this.attempts.get(id); return a ? { ...a } : null; }
+  async attempt(id: string, businessId: string) { const a = this.attempts.get(this.key(businessId, id)); return a ? { ...a } : null; }
+  private key(businessId: string, id: string) { return businessId === 'demo-business' ? id : JSON.stringify([businessId, id]); }
   async callBookingAttempts(businessId: string, callId: string) { return [...this.attempts.values()].filter(a => a.businessId === businessId && a.retellCallId === callId).map(a => ({ ...a })); }
-  async appointment(id: string) { return this.appointments.get(id) ?? null; }
+  async appointment(id: string, businessId: string) { return this.appointments.get(this.key(businessId, id)) ?? null; }
   async prepare(a: Omit<Attempt, 'customerId' | 'state' | 'failureCode'>, _context?: CallContext) {
     const key = a.businessId + ':' + a.snapshot.customer_phone;
     let customer = this.customers.get(key);
     if (!customer) { customer = { id: randomUUID(), name: a.snapshot.customer_name, phone: a.snapshot.customer_phone }; this.customers.set(key, customer); }
     const attempt: Attempt = { ...a, customerId: customer.id, state: 'PREPARED', failureCode: null };
-    this.attempts.set(a.bookingRequestId, attempt);
+    this.attempts.set(this.key(a.businessId, a.bookingRequestId), attempt);
     return { ...attempt };
   }
-  async markAttempt(id: string, state: Attempt['state'], failureCode?: string) { Object.assign(this.attempts.get(id)!, { state, failureCode: failureCode ?? null }); }
+  async markAttempt(id: string, businessId: string, state: Attempt['state'], failureCode?: string) { Object.assign(this.attempts.get(this.key(businessId, id))!, { state, failureCode: failureCode ?? null }); }
   async confirm(a: Attempt, queueSms = false) {
-    const existing = this.appointments.get(a.bookingRequestId);
+    const existing = this.appointments.get(this.key(a.businessId, a.bookingRequestId));
     if (existing) return existing;
     const appointment = { id: randomUUID(), businessId: a.businessId, customerId: a.customerId, bookingRequestId: a.bookingRequestId, googleCalendarEventId: a.eventId, startTime: a.startTime, endTime: a.endTime, retellCallId: a.retellCallId };
-    this.appointments.set(a.bookingRequestId, appointment);
-    await this.markAttempt(a.bookingRequestId, 'CONFIRMED');
+    this.appointments.set(this.key(a.businessId, a.bookingRequestId), appointment);
+    await this.markAttempt(a.bookingRequestId, a.businessId, 'CONFIRMED');
     if (queueSms && a.snapshot.sms_consent) {
       const id = randomUUID();
       this.notifications.set(id, { id, appointmentId: appointment.id, recipient: a.snapshot.customer_phone,
@@ -56,14 +68,15 @@ export class MemoryStore implements Store, NotificationStore {
     return { ...row };
   }
   async complete(id: string, result: SmsResult) { Object.assign(this.notifications.get(id)!, result); }
-  async reservations(calendarId: string, range: Interval, exclude?: string) { return [...this.attempts.values()].filter(a => a.calendarId === calendarId && a.bookingRequestId !== exclude && a.state !== 'FAILED').map(a => ({ start: a.reservedStart, end: a.reservedEnd })).filter(a => overlaps(a, range)); }
-  async unresolved() { return [...this.attempts.values()].filter(a => a.state === 'PREPARED' || a.state === 'INSERTING'); }
+  async reservations(businessId: string, calendarId: string, range: Interval, exclude?: string) { return [...this.attempts.values()].filter(a => a.businessId === businessId && a.calendarId === calendarId && a.bookingRequestId !== exclude && a.state !== 'FAILED').map(a => ({ start: a.reservedStart, end: a.reservedEnd })).filter(a => overlaps(a, range)); }
+  async unresolved(businessId: string) { return [...this.attempts.values()].filter(a => a.businessId === businessId && (a.state === 'PREPARED' || a.state === 'INSERTING')); }
   async createLead(input: LeadInput, fingerprint: string, context?: CallContext) {
-    const existing = this.leads.get(input.lead_request_id);
+    const key = this.key(input.business_id, input.lead_request_id), existing = this.leads.get(key);
     if (existing) { if (existing.fingerprint !== fingerprint || existing.callId !== (context?.callId ?? null)) throw new AppError('IDEMPOTENCY_CONFLICT', 'Conflicting request.', 409); return { id: existing.id }; }
-    const lead = { id: randomUUID(), fingerprint, input, callId: context?.callId ?? null }; this.leads.set(input.lead_request_id, lead); return { id: lead.id };
+    const lead = { id: randomUUID(), fingerprint, input, callId: context?.callId ?? null }; this.leads.set(key, lead); return { id: lead.id };
   }
   async recordWebhook(u: WebhookUpdate) {
+    if ((this.calls.get(u.callId)?.businessId ?? u.businessId) !== u.businessId) throw new AppError('UNAUTHORIZED', 'Wrong call owner.', 401);
     const key = u.event + ':' + u.callId;
     if (this.receipts.has(key)) return;
     this.receipts.add(key);
@@ -73,7 +86,7 @@ export class MemoryStore implements Store, NotificationStore {
 }
 export class FakeCalendar implements Calendar {
   busyIntervals: Interval[] = []; events = new Map<string, CalendarEvent>(); inserts = 0;
-  async busy(_b: Business, range: Interval) { return [...this.busyIntervals, ...this.events.values()].filter(i => overlaps(i, range)).map(i => ({ start: i.start, end: i.end })); }
+  async busy(b: Business, range: Interval) { return [...this.busyIntervals, ...[...this.events.values()].filter(e => e.businessId === b.id)].filter(i => overlaps(i, range)).map(i => ({ start: i.start, end: i.end })); }
   async insert(_b: Business, _s: unknown, a: Attempt) {
     const existing = this.events.get(a.eventId); if (existing) return existing;
     this.inserts++;
@@ -84,6 +97,9 @@ export class FakeCalendar implements Calendar {
 }
 export class MemoryLock implements BookingLock {
   private tails = new Map<string, Promise<void>>();
+  async withBusinessLock<T>(businessId: string, operation: (assertHeld: () => void, calendarLock: <R>(calendarId: string, fn: (assertHeld: () => void) => Promise<R>) => Promise<R>) => Promise<T>) {
+    return this.withLock('business:' + businessId, assertHeld => operation(assertHeld, (calendarId, fn) => this.withLock(calendarId, fn)));
+  }
   async withLock<T>(id: string, operation: (assertHeld: () => void) => Promise<T>): Promise<T> {
     const previous = this.tails.get(id) ?? Promise.resolve();
     let release!: () => void;

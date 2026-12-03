@@ -1,7 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { demoBusiness } from '../prisma/demo-data.js';
 import { GoogleCalendar } from '../src/integrations/google-calendar/calendar.service.js';
-import { EnvironmentCalendarCredentials } from '../src/integrations/google-calendar/credentials.js';
 import { testEnv, MemoryStore, MemoryLock, booking, now } from './helpers.js';
 import { AppointmentService } from '../src/modules/appointments/appointment.service.js';
 const mocks = vi.hoisted(() => ({ query: vi.fn(), get: vi.fn(), insert: vi.fn() }));
@@ -15,7 +14,7 @@ describe('Official Google Calendar adapter', () => {
   it('parses real FreeBusy response shape and submits timezone and calendar ID', async () => { mocks.query.mockResolvedValue({ data: { calendars: { 'calendar-id': { busy: [{ start: '2026-10-12T13:00:00Z', end: '2026-10-12T14:00:00Z' }] } } } }); const r = await new GoogleCalendar(resolver, 8000).busy(b, range); expect(r[0]!.start.toISOString()).toBe('2026-10-12T13:00:00.000Z'); expect(mocks.query.mock.calls[0]![0].requestBody.timeZone).toBe('America/Toronto'); });
   it.each([{ calendars: {} }, { calendars: { 'calendar-id': { errors: [{ reason: 'notFound' }], busy: [] } } }, { calendars: { 'calendar-id': { busy: [{ start: 'bad', end: 'bad' }] } } }])('rejects missing, errored or malformed calendars', async data => { mocks.query.mockResolvedValue({ data }); await expect(new GoogleCalendar(resolver, 8000).busy(b, range)).rejects.toMatchObject({ code: 'CALENDAR_UNAVAILABLE' }); });
   it('times out instead of inventing availability', async () => { mocks.query.mockImplementation(() => new Promise(() => {})); await expect(new GoogleCalendar(resolver, 5).busy(b, range)).rejects.toMatchObject({ code: 'CALENDAR_UNAVAILABLE' }); });
-  it('requires authorized business-specific credentials', async () => { await expect(new EnvironmentCalendarCredentials(testEnv()).resolve('different-business')).rejects.toMatchObject({ code: 'CALENDAR_UNAVAILABLE' }); });
+  it('rejects credentials for a different selected calendar or account', async () => { await expect(new GoogleCalendar({ resolve: async () => ({ ...await resolver.resolve(), calendarId: 'other', googleSubject: 'other' }) }, 8000).busy(b, range)).rejects.toMatchObject({ code: 'CALENDAR_UNAVAILABLE' }); });
   it('returns null only for a genuinely missing event', async () => { mocks.get.mockRejectedValue({ response: { status: 404 } }); expect(await new GoogleCalendar(resolver, 8000).get(b, 'missing')).toBeNull(); mocks.get.mockRejectedValue({ response: { status: 401 } }); await expect(new GoogleCalendar(resolver, 8000).get(b, 'missing')).rejects.toMatchObject({ code: 'CALENDAR_UNAVAILABLE' }); });
   it('submits an opaque sample event with recovery metadata through the official client', async () => {
     const store = new MemoryStore(); store.businesses.get('demo-business')!.calendarId = 'calendar-id';

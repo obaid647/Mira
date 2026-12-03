@@ -30,7 +30,7 @@ const call = { callId: 'call-sms', agentId: 'agent-demo' };
 
 describe('SMS configuration and adapter', () => {
   it('defaults off and requires all credentials and an E.164 sender only when enabled', () => {
-    const base = { API_KEY: testEnv().API_KEY, DATABASE_URL: testEnv().DATABASE_URL };
+    const base = { OPERATOR_API_KEY: testEnv().OPERATOR_API_KEY, DATABASE_URL: testEnv().DATABASE_URL };
     expect(parseEnv(base).SMS_ENABLED).toBe(false);
     expect(() => parseEnv({ ...base, SMS_ENABLED: 'true' })).toThrow();
     const good = { ...base, SMS_ENABLED: 'true', TWILIO_ACCOUNT_SID: 'AC-test', TWILIO_AUTH_TOKEN: 'secret', TWILIO_PHONE_NUMBER: '+15195550124' };
@@ -117,7 +117,7 @@ describe('Booking confirmations', () => {
     vi.spyOn(store, 'confirm').mockRejectedValueOnce(new Error('private database failure'));
     await expect(service.create(booking({ sms_consent: true }))).rejects.toMatchObject({ code: 'BOOKING_RECONCILIATION_REQUIRED' });
     await dispatcher.run(); expect(sender.sendSms).not.toHaveBeenCalled();
-    await service.reconcile((await store.unresolved())[0]!); await dispatcher.run();
+    await service.reconcile((await store.unresolved('demo-business'))[0]!); await dispatcher.run();
     expect(sender.sendSms).toHaveBeenCalledTimes(1);
   });
   it.each([

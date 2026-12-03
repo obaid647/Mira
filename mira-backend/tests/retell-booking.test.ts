@@ -11,7 +11,10 @@ import { FakeCalendar, MemoryLock, MemoryStore, booking, now, testEnv } from './
 function setup() {
   const store = new MemoryStore(), calendar = new FakeCalendar(), lock = new MemoryLock();
   const app = createApp({ env: testEnv(), store, calendar, lock, logger: createLogger('silent'), now });
-  const send = (args: object, callId = 'call-trusted') => {
+  const send = async (args: object, callId = 'call-trusted') => {
+    const startRaw = JSON.stringify({ name: 'get_business_information', args: { business_id: 'demo-business' }, call: { call_id: callId, agent_id: 'agent-demo' } });
+    const startTime = Date.now();
+    await request(app).post('/api/retell/get-business-information').set('x-api-key', testEnv().API_KEY).set('x-retell-signature', `v=${startTime},d=${createHmac('sha256', testEnv().RETELL_API_KEY!).update(startRaw + startTime).digest('hex')}`).set('Content-Type', 'application/json').send(startRaw).expect(200);
     const raw = JSON.stringify({ name: 'create_appointment', args, call: { call_id: callId, agent_id: 'agent-demo' } });
     const timestamp = Date.now();
     const signature = `v=${timestamp},d=${createHmac('sha256', testEnv().RETELL_API_KEY!).update(raw + timestamp).digest('hex')}`;
@@ -103,7 +106,7 @@ describe('Server-owned Retell booking identifiers', () => {
       serviceId: snapshot.service_id, calendarId: 'sample-calendar', eventId: eventId(snapshot.business_id, snapshot.booking_request_id),
       fingerprint: fingerprint(snapshot), snapshot, startTime: start, endTime: end, reservedStart: start,
       reservedEnd: new Date('2026-10-12T14:15:00Z'), retellCallId: context.callId }, context);
-    await store.markAttempt(attempt.bookingRequestId, 'INSERTING');
+    await store.markAttempt(attempt.bookingRequestId, attempt.businessId, 'INSERTING');
     await calendar.insert(store.businesses.get('demo-business')!, store.serviceRecords[0]!, attempt);
     const response = await send(booking({ booking_request_id: 'different-model-id' }));
     expect(response.status).toBe(200);
