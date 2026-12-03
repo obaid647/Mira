@@ -10,11 +10,14 @@ export function createStore(db: PrismaClient): Store {
   const calls = new CallRepository(db), leads = new LeadRepository(db);
   return {
     ping: async () => { await db.$queryRaw`SELECT 1`; }, business: id => businesses.byId(id), businessByAgent: id => businesses.byAgent(id),
+    businessByNumber: number => businesses.byNumber(number),
+    apiCredential: secretHash => db.businessApiKey.findUnique({ where: { secretHash }, select: { id: true, businessId: true, kind: true, revokedAt: true } }),
+    callContext: (businessId, context, loaded) => calls.context(businessId, context, loaded),
     services: id => services.list(id), service: (businessId, id) => services.byId(businessId, id),
-    attempt: id => appointments.attempt(id), appointment: id => appointments.appointment(id),
+    attempt: (id, businessId) => appointments.attempt(id, businessId), appointment: (id, businessId) => appointments.appointment(id, businessId),
     callBookingAttempts: (businessId, callId) => appointments.callBookingAttempts(businessId, callId),
-    prepare: (a, c) => appointments.prepare(a, c), markAttempt: (id, state, code) => appointments.mark(id, state, code),
-    confirm: (a, queueSms) => appointments.confirm(a, queueSms), reservations: (id, range, exclude) => appointments.reservations(id, range, exclude),
-    unresolved: () => appointments.unresolved(), createLead: (input, fp, context) => leads.create(input, fp, context), recordWebhook: u => calls.record(u),
+    prepare: (a, c) => appointments.prepare(a, c), markAttempt: (id, businessId, state, code) => appointments.mark(id, businessId, state, code),
+    confirm: (a, queueSms) => appointments.confirm(a, queueSms), reservations: (businessId, id, range, exclude) => appointments.reservations(businessId, id, range, exclude),
+    unresolved: businessId => appointments.unresolved(businessId), createLead: (input, fp, context) => leads.create(input, fp, context), recordWebhook: u => calls.record(u),
   };
 }

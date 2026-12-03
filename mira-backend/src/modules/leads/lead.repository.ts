@@ -8,8 +8,8 @@ export class LeadRepository {
   constructor(private db: PrismaClient) {}
   async create(input: LeadInput, fingerprint: string, context?: CallContext) {
     return this.db.$transaction(async tx => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryKey('lead:' + input.lead_request_id)}::bigint)`;
-      const existing = await tx.lead.findUnique({ where: { leadRequestId: input.lead_request_id } });
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryKey(JSON.stringify(['lead', input.business_id, input.lead_request_id]))}::bigint)`;
+      const existing = await tx.lead.findUnique({ where: { businessId_leadRequestId: { businessId: input.business_id, leadRequestId: input.lead_request_id } } });
       if (existing) {
         if (existing.fingerprint !== fingerprint || existing.businessId !== input.business_id || existing.retellCallId !== (context?.callId ?? null)) throw new AppError('IDEMPOTENCY_CONFLICT', 'Please use a new identifier for a different request.', 409);
         return { id: existing.id };

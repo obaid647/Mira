@@ -8,11 +8,11 @@ type Row = Awaited<ReturnType<PrismaClient['bookingAttempt']['findUnique']>>;
 function decode(row: Row): Attempt | null { return row ? { ...row, snapshot: bookingSchema.parse(row.snapshot) } : null; }
 export class AppointmentRepository {
   constructor(private db: PrismaClient) {}
-  async attempt(bookingRequestId: string) { return decode(await this.db.bookingAttempt.findUnique({ where: { bookingRequestId } })); }
+  async attempt(bookingRequestId: string, businessId: string) { return decode(await this.db.bookingAttempt.findUnique({ where: { businessId_bookingRequestId: { businessId, bookingRequestId } } })); }
   async callBookingAttempts(businessId: string, retellCallId: string) {
     return (await this.db.bookingAttempt.findMany({ where: { businessId, retellCallId } })).map(row => decode(row)!);
   }
-  async appointment(bookingRequestId: string) { return this.db.appointment.findUnique({ where: { bookingRequestId } }); }
+  async appointment(bookingRequestId: string, businessId: string) { return this.db.appointment.findUnique({ where: { bookingRequestId_businessId: { bookingRequestId, businessId } } }); }
   async prepare(a: Omit<Attempt, 'customerId' | 'state' | 'failureCode'>, context?: CallContext): Promise<Attempt> {
     const row = await this.db.$transaction(async tx => {
       const customer = await upsertCustomer(tx, a.businessId, a.snapshot.customer_name, a.snapshot.customer_phone);
@@ -21,12 +21,12 @@ export class AppointmentRepository {
     });
     return decode(row)!;
   }
-  async mark(bookingRequestId: string, state: Attempt['state'], failureCode?: string) {
-    await this.db.bookingAttempt.update({ where: { bookingRequestId }, data: { state, failureCode: failureCode ?? null } });
+  async mark(bookingRequestId: string, businessId: string, state: Attempt['state'], failureCode?: string) {
+    await this.db.bookingAttempt.update({ where: { businessId_bookingRequestId: { businessId, bookingRequestId } }, data: { state, failureCode: failureCode ?? null } });
   }
   async confirm(a: Attempt, queueSms = false) {
     return this.db.$transaction(async tx => {
-      const existing = await tx.appointment.findUnique({ where: { bookingRequestId: a.bookingRequestId } });
+      const existing = await tx.appointment.findUnique({ where: { bookingRequestId_businessId: { bookingRequestId: a.bookingRequestId, businessId: a.businessId } } });
       if (existing) return existing;
       const appointment = await tx.appointment.create({ data: {
         businessId: a.businessId, customerId: a.customerId, serviceId: a.serviceId,
@@ -34,7 +34,7 @@ export class AppointmentRepository {
         problemDescription: a.snapshot.problem_description, googleCalendarEventId: a.eventId,
         bookingRequestId: a.bookingRequestId, retellCallId: a.retellCallId,
       } });
-      await tx.bookingAttempt.update({ where: { bookingRequestId: a.bookingRequestId }, data: { state: 'CONFIRMED', failureCode: null } });
+      await tx.bookingAttempt.update({ where: { businessId_bookingRequestId: { bookingRequestId: a.bookingRequestId, businessId: a.businessId } }, data: { state: 'CONFIRMED', failureCode: null } });
       if (a.retellCallId) await tx.callLog.updateMany({ where: { businessId: a.businessId, retellCallId: a.retellCallId }, data: { customerId: a.customerId, appointmentId: appointment.id } });
       if (queueSms && a.snapshot.sms_consent === true) {
         const business = await tx.business.findUniqueOrThrow({ where: { id: a.businessId } });
@@ -47,11 +47,11 @@ export class AppointmentRepository {
       return appointment;
     });
   }
-  async reservations(calendarId: string, range: Interval, excludeRequestId?: string) {
-    const attempts = await this.db.bookingAttempt.findMany({ where: { calendarId, state: { in: ['PREPARED', 'INSERTING', 'CONFIRMED'] },
+  async reservations(businessId: string, calendarId: string, range: Interval, excludeRequestId?: string) {
+    const attempts = await this.db.bookingAttempt.findMany({ where: { businessId, calendarId, state: { in: ['PREPARED', 'INSERTING', 'CONFIRMED'] },
       reservedStart: { lt: range.end }, reservedEnd: { gt: range.start }, ...(excludeRequestId ? { bookingRequestId: { not: excludeRequestId } } : {}) },
       select: { reservedStart: true, reservedEnd: true } });
     return attempts.map(a => ({ start: a.reservedStart, end: a.reservedEnd }));
   }
-  async unresolved() { return (await this.db.bookingAttempt.findMany({ where: { state: { in: ['PREPARED', 'INSERTING'] } }, orderBy: { createdAt: 'asc' } })).map(a => decode(a)!); }
+  async unresolved(businessId: string) { return (await this.db.bookingAttempt.findMany({ where: { businessId, state: { in: ['PREPARED', 'INSERTING'] } }, orderBy: { createdAt: 'asc' } })).map(a => decode(a)!); }
 }

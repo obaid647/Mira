@@ -11,12 +11,20 @@ export async function ensureCall(tx: Prisma.TransactionClient, businessId: strin
 }
 export class CallRepository {
   constructor(private db: PrismaClient) {}
+  async context(businessId: string, context: CallContext, loaded = false) {
+    return this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryKey('call:' + context.callId)}::bigint)`;
+      const call = await ensureCall(tx, businessId, context);
+      if (loaded) await tx.callLog.update({ where: { retellCallId: context.callId }, data: { businessInformationRetrievedAt: new Date() } });
+      return loaded || call.businessInformationRetrievedAt !== null;
+    });
+  }
   async record(u: WebhookUpdate) {
     await this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryKey('call:' + u.callId)}::bigint)`;
-      const inserted = await tx.webhookReceipt.createMany({ data: { event: u.event, retellCallId: u.callId }, skipDuplicates: true });
-      if (!inserted.count) return;
       const current = await ensureCall(tx, u.businessId, { callId: u.callId, agentId: '', callerNumber: u.callerNumber });
+      const inserted = await tx.webhookReceipt.createMany({ data: { event: u.event, retellCallId: u.callId, businessId: u.businessId }, skipDuplicates: true });
+      if (!inserted.count) return;
       const appointment = await tx.appointment.findFirst({ where: { businessId: u.businessId, retellCallId: u.callId } });
       const data: Prisma.CallLogUpdateInput = {
         ...(u.startedAt && !current.startedAt ? { startedAt: u.startedAt } : {}),
