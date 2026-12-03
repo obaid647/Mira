@@ -1,45 +1,34 @@
-# End-to-end acceptance
+# Two-business live acceptance
 
-## Preparation
+Automated tests use fake Google/Retell providers. Complete this checklist separately against two dedicated Google test accounts, two test calendars, two Retell agents and two inbound numbers. Mark test businesses `isSampleData:true`; live booking tests refuse other businesses. Keep SMS disabled unless deliberately testing consented messages to a controlled number.
 
-1. Install Node 24 and dependencies; configure Supabase and Google OAuth locally.
-2. Run `npm run db:deploy` and `npm run db:seed`; verify `isSampleData=true` on the demo business.
-3. Run `npm run providers:check`. This reads PostgreSQL, Calendar FreeBusy and the existing Retell agent. Resolve failed or pending checks.
-4. Start `npm run dev`. Verify `/health` and `/ready`.
-5. Start an HTTPS tunnel to port 3000; configure all five Retell functions and the webhook URL using [retell-setup.md](retell-setup.md).
-6. Verify Twilio trunk routing and assign the existing Retell agent to the imported number.
+## Setup
 
-## Live API smoke checks
+1. Use Node 24. Configure the operator key, Google OAuth client, encryption keyring, backend callback and PostgreSQL. Apply migrations with `npm run db:deploy`.
+2. Provision businesses A and B through [the operator API](multi-tenancy.md), with different hours, services/prices and receptionist instructions. Give both a matching service name to verify that catalogs stay business-specific.
+3. Issue separate tools and management keys for each business. Assign distinct Retell agents and inbound E.164 numbers in Mira and Retell. Install [the startup prompt](retell-setup.md#standardized-startup-prompt) in each agent.
+4. Complete [OAuth and calendar selection](google-calendar-setup.md) separately while signed into each Google account. Verify that selecting A's account or calendar for B is rejected.
+5. Run `npm run providers:check -- --business <A>` and repeat for B. This tests FreeBusy and assigned-agent access without creating bookings.
 
-Read-only integration check: set `LIVE_TEST_ENABLED=true` locally and run `npm run test:live`. It checks real PostgreSQL and Calendar FreeBusy.
+## Read-only live test
 
-To explicitly test event creation outside a call, also set `LIVE_BOOKING_ENABLED=true` and `LIVE_TEST_START` to an exact available future slot. `test:live` will create **one real sample event** and appointment; repeated runs for the same start use the same request ID. Do this only on the dedicated test calendar. This test keeps its records as evidence; it does not cancel the event. Leave these flags off for ordinary tests.
+Set `LIVE_TEST_ENABLED=true` and `LIVE_BUSINESS_IDS=<A>,<B>`, then run `npm run test:live`. The suite requires different Google subjects and calendars and reads FreeBusy through each encrypted connection. Keep `LIVE_BOOKING_ENABLED` unset for this check.
 
-## Real phone call
+## Explicit real-event test
 
-Call the Twilio number and say: “Hi, my basement pipe is leaking. Can someone come tomorrow?” Confirm that the agent asks about urgency; use a routine, non-emergency request for the booking scenario.
+Set `LIVE_BOOKING_ENABLED=true`, `LIVE_TEST_START_A`, `LIVE_TEST_START_B`, `LIVE_SERVICE_ID_A` and `LIVE_SERVICE_ID_B`. Choose future RFC3339 starts already confirmed available for their respective services, then run `npm run test:live` again.
 
-Verify:
+This creates real sample events and database appointments. Both tenants deliberately use the same request identifier; the suite checks separate appointments/events and independently deduplicates retries. It does not automatically delete bookings or events. Use dedicated disposable test calendars and remove fixtures manually after the entire acceptance run.
 
-1. The correct existing Retell agent answers the call.
-2. Service verification returns the configured Pipe Repair service.
-3. The agent resolves tomorrow in Toronto time and asks for a preference when needed.
-4. `check_availability` queries the real dedicated Calendar and offers only returned slots.
-5. The caller selects a slot and supplies sample name, phone and service address.
-6. `create_appointment` rechecks availability, inserts the event and saves the booking.
-7. The agent confirms only after the successful API result. Ask for permission to text the verified booking number; only explicit agreement is passed as `sms_consent=true`. With SMS enabled, explain that a confirmation will be attempted after the call, without claiming delivery.
-8. After the call ends and analysis arrives, the signed webhook stores status, summary and appointment association.
+## Phone acceptance and failures
 
-In Google Calendar, open the event and verify its sample marker, start/end, timezone, location and customer details. In Supabase, check `Customer`, `BookingAttempt` (`CONFIRMED`), `Appointment`, `CallLog` and `WebhookReceipt`. Expect exactly one event and appointment per request ID. Do not paste customer data or credentials into debugging reports.
+- Call both inbound numbers using the same caller number. The first business-specific action must retrieve business information. Verify the correct greeting/details, hours, service prices, instructions and live slots. Book one appointment through each agent and check each event, customer, appointment, call and optional lead belongs to the correct business.
+- Retry a booking tool request without changing its details; verify one event and appointment. Offer the same time simultaneously through independent calendars; both may book. Competing bookings on one calendar must allow only one overlapping appointment.
+- Attempt business A's arguments using B's tool key or agent, and mismatch an agent with the other inbound number. All must fail without returning another business's data. A call cannot change owner even if its webhook receipt already exists.
+- Start a fresh call and call a non-startup tool first. Expect `BUSINESS_CONTEXT_REQUIRED`; after successful startup retrieval, retry successfully. Break startup retrieval and verify the agent retries once, then explains the failure without claiming a booking or saved message.
+- Rotate A's tools key, verify the replacement, revoke the old key and verify old-key rejection. B must remain operational. A tools key must not initiate OAuth; management keys must not execute receptionist tools.
+- Replay a successful callback URL, use an expired link and revoke the initiating management key before callback. Each must fail without replacing the connection.
+- Create an unresolved test booking using controlled failure injection. Switching its account/calendar must fail. Disconnect A, verify A cannot book and B still can, reconnect A's original account/calendar and run reconciliation. The original event must be recovered without duplication.
+- Repeat disconnect when Google revocation is unavailable. Verify `REVOCATION_PENDING`, disabled local access, blocked reconnect and successful completion on retry. Never log credentials or callback URLs while recording evidence.
 
-For a consented SMS test, apply migrations and configure `SMS_ENABLED=true` with the three Twilio variables. Use a test phone you control and an SMS-capable Twilio number. Verify one `SmsNotification` is pending during the call, then becomes `ACCEPTED` with a SID after hangup (normally within the next five-second scan). Check the handset separately to verify delivery. Repeat the booking request and webhook: no second SMS should be submitted. Declined or omitted consent must create no notification. A failed SMS leaves the appointment confirmed; missing end evidence leaves the notification pending. Automated tests use a fake sender and never send real texts.
-
-## Failure calls
-
-- Ask for solar-panel installation: no supported service is invented; the agent clarifies or saves a lead.
-- Fill the calendar or try a slot that another API request has just booked: no overlapping booking is confirmed.
-- Make the Google credentials invalid temporarily, then restart: no slots or booking are invented; offer a message or transfer. Restore credentials afterward and reconcile uncertain attempts if present.
-- Describe an urgent burst pipe: save an urgent lead or use a configured real human transfer; no dispatch guarantee.
-- Repeat a booking tool call with the same stable ID: retrieve the original confirmation rather than another event.
-
-Record automated checks, live provider checks, and the real phone-call outcome separately. A runnable backend or successful mock tests alone do not complete the real-provider acceptance scenario.
+Record the business IDs, test timestamps, sanitized results and appointment/event identifiers. The full phase is accepted only when the automated checks and this live checklist pass; a skipped live suite is not live validation.

@@ -19,7 +19,7 @@ npm run db:seed
 npm run dev
 ```
 
-Check `http://localhost:3000/health` and `/ready`. `/health` checks the process; `/ready` checks PostgreSQL. Calendar credentials are not tested by either endpoint. Missing or malformed required environment values prevent startup. Configure the Google client ID, secret and calendar ID together. The existing authorization helper saves the local refresh token to ignored `.oauth-credentials.json`; no token copy to `.env` is needed. Until consent completes, Calendar actions return errors.
+Check `http://localhost:3000/health` and `/ready`. These check the process and PostgreSQL, not tenant provider connections. Configure `OPERATOR_API_KEY` and the Google OAuth client/encryption keyring. Manually provision businesses, scoped credentials, routing and calendar connections through the [multi-tenant operator API](docs/multi-tenancy.md). Runtime tokens are encrypted per business in PostgreSQL; shared refresh-token environment variables and local OAuth files are no longer used.
 
 This workspace also has an ignored project-local Node 24 binary. If your system still uses Node 20, the optional PowerShell launcher runs npm with that binary:
 
@@ -38,7 +38,7 @@ npm test
 npm run test:database
 npm run build
 npm start
-npm run providers:check
+npm run providers:check -- --business <business-id>
 ```
 
 `npm test` uses injected test doubles for external services. `test:database` runs real PostgreSQL in a disposable local cluster, exercises Prisma migrations and cross-connection locks, and removes the test cluster. No Docker is needed. The portable PostgreSQL dependency requires its npm postinstall scripts. Tests create only an isolated `mira_test_*` schema when `TEST_DATABASE_URL` is supplied. Prefer a separate disposable database; the suite never resets your public schema.
@@ -47,11 +47,11 @@ npm run providers:check
 
 ## API
 
-Open [Swagger UI](http://localhost:3000/docs) after starting the backend. Click **Authorize**, enter your `API_KEY` without a prefix, then select an endpoint and use **Try it out → Execute**. Start with `get-business-information` or `get-services`. The [OpenAPI JSON](http://localhost:3000/openapi.json) can also be imported into other API clients. Replace the host/port when testing another environment; documentation is available in production too.
+Open [Swagger UI](http://localhost:3000/docs) after starting the backend. Authorize a business tools credential for receptionist routes, a management credential for its calendar lifecycle, or the operator credential for provisioning. Replace `YOUR_BUSINESS_ID` in examples. The [OpenAPI JSON](http://localhost:3000/openapi.json) can be imported into API clients. Documentation is public and contains no tenant records or secrets.
 
 For booking, choose a future date within the configured booking window, check availability, and copy an exact returned slot start into `create-appointment`. Adjust the sample business/service IDs to your configuration. Use a new request ID for each new booking or lead and keep the same ID and payload for retries. **Appointment and lead requests perform real writes**, including Google Calendar events for bookings. Existing database/provider configuration is still required. Authorization stays in memory for the current page; re-enter it after a reload.
 
-All function endpoints use `POST /api/retell/<function-name-with-hyphens>` and require `x-api-key`. Direct tests send flat JSON; live Retell sends a signed `{name, call, args}` envelope. The demo key is authorized only for `DEMO_BUSINESS_ID`. Webhooks use Retell signatures instead of the demo API key.
+All function endpoints use `POST /api/retell/<function-name-with-hyphens>` and require a business `tools` credential in `x-api-key`. Direct tests send flat JSON; live Retell also requires a signed `{name, call, args}` envelope and matching agent/number routing. Every signed call must successfully load business information before other tools. Lifecycle webhooks require Retell signatures and verified tenant routing.
 
 - `get-business-information`
 - `get-services`
@@ -68,7 +68,7 @@ A PostgreSQL session advisory lock serializes bookings per calendar. A durable b
 Signed Retell bookings use a server-owned identifier derived from the verified call ID, business, and a counter persisted in the existing booking journal. Retell does not generate the ID or counter; legacy ID arguments are validated and ignored. Identical retries reuse the journal, and changed details can advance the counter only after definitive failures. This MVP allows one successful booking per call. See [Retell setup](docs/retell-setup.md#server-owned-appointment-identifiers).
 
 ```powershell
-npm run bookings:reconcile
+npm run bookings:reconcile -- --business <business-id>
 ```
 
 This command may create a missing event after rechecking availability, or save an existing event after a partial failure. Uncertain insert outcomes retain their reservation until resolved. See [recovery and limitations](docs/booking-recovery.md).
@@ -79,4 +79,4 @@ Railway: select Node 24, install with `npm ci`, build with `npm run build`, use 
 
 Apply migrations before starting this version; the SMS dispatcher scans durable pending notifications on startup and every five seconds. Failed or uncertain attempts are not automatically resent. Existing `SMS_ENABLED=true` settings are supported; the default remains false.
 
-This MVP excludes dashboards, billing, onboarding, number provisioning, agent creation, RAG, external queue infrastructure, CRM, rescheduling/cancellation, scheduled reminders, and multiple technician calendars. The supplied PDF is a broader roadmap, not an additional implementation instruction.
+This phase includes manual multi-tenant provisioning and secure calendar onboarding. Dashboards, user accounts/memberships, billing, automated provisioning, agent synchronization, RAG, external queues, CRM, rescheduling/cancellation, reminders and multiple technician calendars remain future work. Two-account [live acceptance](docs/end-to-end.md) is required separately from automated checks.

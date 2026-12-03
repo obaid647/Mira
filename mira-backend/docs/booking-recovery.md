@@ -9,7 +9,7 @@ The Google Calendar API and PostgreSQL do not share a transaction. The durable a
 | CONFIRMED | Calendar event and database appointment were saved. | Return the original confirmation for identical retries. |
 | FAILED | A definitive pre-insert or provider rejection occurred. | Start a new deliberate booking attempt after choosing a time. |
 
-Run `npm run bookings:reconcile` after connectivity returns. It logs identifiers and stable result codes only. It may create real missing events on the connected demo calendar. It never reports confirmation to a caller automatically or sends notifications.
+Run `npm run bookings:reconcile -- --business <business-id>` after connectivity returns. This privileged backend command logs identifiers and stable result codes only. It may create real missing events on that business's connected calendar. Recovery uses the same verified Google account and canonical calendar as the persisted attempt; disconnect pauses recovery, while account/calendar changes are blocked until pending attempts resolve. It does not contact callers. When SMS is enabled, successful recovery can queue the existing explicitly consented confirmation once.
 
 If insertion was uncertain, an event lookup returning 404 does not release the reservation. Conflicting availability, past appointment times, changed configuration, changed calendar ID, or mismatched/canceled events remain unresolved for manual review. Review both Calendar and the booking attempt before deciding how to resolve them; cancellation/rescheduling is outside this MVP.
 

@@ -29,7 +29,7 @@ Repeated tool calls must not create duplicate appointments. The backend uses ide
 
 ## Current scope
 
-The current focus is a testable inbound call that verifies a service, offers live availability, books one appointment, saves the customer and booking, and records the completed call. Automated tests cover backend behavior; successful real-provider integration still requires configured accounts and an end-to-end phone test.
+The backend supports manually provisioned independent businesses, scoped and revocable API credentials, encrypted per-business Google OAuth connections, dedicated Retell agent/number routing, and tenant-isolated booking/customer data. Business hours, services, prices and receptionist instructions are configured through the operator API. Automated tests cover backend behavior; two-account Google and phone acceptance still requires configured accounts and live tests.
 
 With SMS enabled, explicit caller consent queues a Twilio booking confirmation after the call ends. Repeated booking requests and lifecycle webhooks share one durable notification and cannot submit duplicate confirmations. SMS failures leave saved appointments confirmed. The reusable sender can support future appointment notifications; rescheduling, cancellation and reminder scheduling are not implemented yet.
 
@@ -39,6 +39,7 @@ The MVP does not include a frontend dashboard, subscriptions, automated onboardi
 
 - [Backend overview and local setup](mira-backend/README.md)
 - [API examples](mira-backend/docs/api.md)
+- [Multi-tenant provisioning and migration](mira-backend/docs/multi-tenancy.md)
 - [Retell agent and Twilio routing setup](mira-backend/docs/retell-setup.md)
 - [Google Calendar authorization](mira-backend/docs/google-calendar-setup.md)
 - [Supabase database setup](mira-backend/docs/supabase-setup.md)

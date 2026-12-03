@@ -1,18 +1,41 @@
-# Google Calendar demo authorization
+# Business-specific Google Calendar authorization
 
-1. Use a dedicated Google test account. Create a dedicated calendar and set its timezone to `America/Toronto`. This backend should be its only automated booking writer.
-2. Create a Google Cloud project and enable the Google Calendar API.
-3. Configure Google Auth Platform consent settings. For an external testing app, add the dedicated account as a test user.
-4. Create an OAuth **Web application** client. Add this exact authorized redirect URI: `http://localhost:3005/oauth2callback`.
-5. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI`. Copy the dedicated calendar ID from Calendar settings into `GOOGLE_CALENDAR_ID`.
-6. Run `npm run google:authorize`. Open the URL printed by the helper within 15 minutes and sign in with the dedicated test account. The callback validates state and exchanges the code locally. The configured callback port must be free; stop the API first if you configured the callback to use its port.
-7. The helper exchanges the code for access and refresh tokens automatically, then saves only the refresh token to the existing ignored **`.oauth-credentials.json`**, with private file permissions. It never prints tokens or secrets. Keep this file: the Calendar credential resolver reads it directly, so no manual token copy or second local storage method is needed. A successful repeat authorization renews this same file.
-8. Run `npm run db:deploy`, `npm run db:seed`, and `npm run providers:check`. Reseeding connects the demo business to the configured calendar and Retell agent.
+Each business connects a different Google account and chooses its own writable calendar. Connections are stored in PostgreSQL; runtime credentials are never read from a shared environment refresh token or local OAuth file.
 
-The helper requests `calendar.events` and `calendar.events.freebusy`, plus offline access. The short-lived access token stays in memory; Google’s client obtains fresh access tokens from the saved refresh token. Calendar access is resolved by business ID through `CalendarCredentialResolver`; replacing demo credentials with encrypted per-business credentials later does not change booking services. For hosted deployment, supply `GOOGLE_REFRESH_TOKEN` through your environment/secrets manager instead of uploading the local credential file. When present, that explicit environment value takes precedence; do not maintain two local copies.
+## Application configuration
 
-Google external apps in Testing issue refresh tokens that expire after seven days for these scopes. Repeat authorization when needed. [Google token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)
+1. Enable Google Calendar API in the Google Cloud project. Configure consent and add both test accounts when using an external app in Testing.
+2. Create a Web application OAuth client. Register the backend's exact callback URL: `http://localhost:3000/api/oauth/google/callback` locally or `https://<API_HOST>/api/oauth/google/callback` when hosted. Set `GOOGLE_REDIRECT_URI` to that same URL. Hosted production requires HTTPS.
+3. Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_TOKEN_ENCRYPTION_KEYS` and `GOOGLE_TOKEN_ACTIVE_KEY_ID` together. The keyring is a JSON object mapping key IDs to base64-encoded random 32-byte secrets; set the active ID to one of its keys. Generate keys with a cryptographically secure secrets manager. Keep the keyring outside the database and source control.
+4. Configure the operator secret and database. Apply migrations and start the backend. Manually provision the business using [the operator API](multi-tenancy.md).
 
-Authentication failures, missing permissions, missing calendars, Calendar-specific FreeBusy errors, and timeouts cause structured failures. No provider outage returns fake slots or a booking confirmation.
+Only OAuth client credentials and encryption keys are shared application configuration. Google account identity, calendar selection and refresh tokens belong to individual businesses.
 
-Official references: [OAuth web-server flow](https://developers.google.com/identity/protocols/oauth2/web-server), [Calendar scopes](https://developers.google.com/workspace/calendar/api/auth), [FreeBusy](https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query), [event creation](https://developers.google.com/workspace/calendar/api/guides/create-events).
+## Connect and select a calendar
+
+Use `x-operator-key` or that business's `management` credential in `x-api-key`. A receptionist `tools` credential cannot manage Google connections.
+
+1. POST `/api/businesses/:businessId/google-calendar/connect`. Open the returned private `authorization_url` within ten minutes. Alternatively, run `npm run google:authorize -- --business <business-id>` against the running API. Set `MIRA_API_ORIGIN` for a remote API; the helper only prints the single-use authorization URL and never stores tokens.
+2. Sign in to the dedicated business account and grant all requested Calendar permissions. The callback atomically consumes state, checks its business/issuer/version binding and PKCE verifier, verifies the Google identity, and encrypts the refresh token. Invalid, expired, superseded, replayed and revoked-issuer links fail safely. A failed exchange requires starting again.
+3. GET `/api/businesses/:businessId/google-calendar/calendars`. Follow `nextPageToken` using `?page_token=...`. Only calendars with writer/owner access are returned.
+4. PUT `/api/businesses/:businessId/google-calendar/calendar` with `{ "calendar_id": "<chosen-id>" }`. `primary` is resolved to a canonical calendar ID before persistence. Another business cannot select that account or calendar.
+5. GET `/api/businesses/:businessId/google-calendar` to inspect sanitized status. A new connection has `NOT_SELECTED` status until selection; bookings require `CONNECTED`.
+6. Run `npm run providers:check -- --business <business-id>`. FreeBusy success does not prove event creation; follow the live acceptance guide.
+
+The scopes are `openid`, `email`, `calendar.events`, `calendar.events.freebusy` and `calendar.calendarlist.readonly` (Calendar scopes use the `https://www.googleapis.com/auth/` prefix). Access tokens remain in memory. Stored refresh tokens use AES-256-GCM with fresh nonces and authenticated business/connection identity. The callback and credential responses are not cached; request logs exclude callback queries and provider errors.
+
+## Reconnect, disconnect and recover
+
+Reconnect with the same POST `/connect` flow. A working connection is left intact if consent fails or required grants are missing. An existing refresh token can be reused only for the same verified account and a working connection. An invalid or revoked token requires fresh offline consent. The selected calendar is retained only if the same account still has write access. Revoked credentials surface as `REAUTH_REQUIRED`; no unavailable calendar returns fabricated slots.
+
+Calendar/account changes are rejected while `PREPARED` or `INSERTING` bookings remain unresolved. Reconcile first using `npm run bookings:reconcile -- --business <business-id>`. A disconnect may pause recovery; reconnect the original account/calendar to resume. Changes never migrate old calendar events or confirmed appointments.
+
+DELETE `/api/businesses/:businessId/google-calendar` immediately disables booking and outstanding OAuth links, then revokes the Google grant and deletes the encrypted refresh token. Revocation failure returns `GOOGLE_REVOCATION_PENDING`; access stays disabled and the encrypted token is retained only so a repeat DELETE can finish revocation. Reconnection is blocked until that succeeds. A disconnected record retains its account/calendar identity to preserve ownership until a deliberate configuration change.
+
+For encryption-key rotation, retain old keys while adding a new active key. Reconnect each business to rewrite its refresh token under the active key, allow pending ten-minute OAuth links to expire, and confirm every persisted envelope uses the new ID before retiring old keys. Removing a key prematurely makes its ciphertext unreadable.
+
+## Google-specific operational limits
+
+External apps in Testing can issue seven-day refresh tokens for these scopes. Production rollout may require Google's OAuth verification. Revoking a Google grant can invalidate other grants for the same Google account/project, which is why this phase requires separate business Google accounts. Use a dedicated calendar with Mira as its only automated booking writer.
+
+References: [OAuth web-server flow](https://developers.google.com/identity/protocols/oauth2/web-server), [Calendar authorization](https://developers.google.com/workspace/calendar/api/auth), [Calendar listing](https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list), [FreeBusy](https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query).
