@@ -2,10 +2,12 @@ import { Retell } from 'retell-sdk';
 import { z } from 'zod';
 import type { Request } from 'express';
 import type { Env } from '../../config/env.js';
-import type { CallContext, Store } from '../../types/domain.js';
+import type { Business, CallContext, Store } from '../../types/domain.js';
 import { AppError, invalid } from '../../utils/errors.js';
 import { optionalCaller } from '../../utils/phone.js';
 import { authorize, type AuthenticatedRequest, unauthorized } from '../../middleware/auth.js';
+import { contextRequired } from '../../modules/configuration/configuration.policy.js';
+import type { RetellFunction } from './retell.schemas.js';
 
 export type RawRequest = Request & { rawBody?: Buffer };
 export const callSchema = z.object({ call_id: z.string().min(1).max(200), agent_id: z.string().min(1).max(200), from_number: z.string().max(50).optional(), to_number: z.string().max(50).optional(), call_type: z.enum(['phone_call', 'web_call']).optional(), direction: z.enum(['inbound', 'outbound']).optional() });
@@ -26,29 +28,19 @@ export async function verifySignature(req: RawRequest, env: Env): Promise<void> 
   if (!env.RETELL_API_KEY || !signature || !req.rawBody || !timestamp || Math.abs(Date.now() - Number(timestamp)) > 300000
     || !await Retell.verify(req.rawBody.toString('utf8'), env.RETELL_API_KEY, signature)) throw new AppError('UNAUTHORIZED', 'Unauthorized request.', 401);
 }
-export async function adaptFunction(req: RawRequest, name: string, env: Env, store: Store): Promise<{ args: unknown; context?: CallContext }> {
-  const body: unknown = req.body;
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) throw invalid();
-  const wrapped = 'args' in body || 'call' in body || 'name' in body;
-  if (wrapped || req.get('x-retell-signature')) await verifySignature(req, env);
-  if (!wrapped && req.get('x-retell-signature')) throw invalid('Signed Retell tools require the name, call, and args envelope.');
-  let args: unknown = body;
-  let context: CallContext | undefined;
-  if (wrapped) {
-    const envelope = envelopeSchema.parse(body);
-    if (envelope.name !== name) throw invalid('The requested function does not match the endpoint.');
-    const business = await resolveCallBusiness(store, envelope.call);
-    authorize((req as AuthenticatedRequest).principal, business.id, 'tools');
-    if (envelope.args.business_id !== business.id) throw unauthorized();
-    args = envelope.args;
-    context = { callId: envelope.call.call_id, agentId: envelope.call.agent_id, callerNumber: optionalCaller(envelope.call.from_number) };
-    const ready = await store.callContext(business.id, context);
-    if (name !== 'get_business_information' && !ready) throw new AppError('BUSINESS_CONTEXT_REQUIRED', 'Retrieve business information before continuing.', 409);
-  } else {
-    authorize((req as AuthenticatedRequest).principal, 'business_id' in body ? body.business_id : undefined, 'tools');
+export async function adaptFunction(req: RawRequest, name: RetellFunction, env: Env, store: Store): Promise<{ args: unknown; context: CallContext; business: Business }> {
+  await verifySignature(req, env);
+  const envelope = envelopeSchema.parse(req.body);
+  if (envelope.name !== name) throw invalid('The requested function does not match the endpoint.');
+  const business = await resolveCallBusiness(store, envelope.call);
+  authorize((req as AuthenticatedRequest).principal, business.id, 'tools');
+  if (Object.hasOwn(envelope.args, 'business_id')) throw invalid('Business identity is assigned from the signed call.');
+  const publication = business.publication;
+  if (!publication || (env.CONFIGURATION_ENVIRONMENT !== 'sandbox' && (publication.fixture || business.isSampleData))) {
+    throw new AppError('BUSINESS_CONFIGURATION_UNPUBLISHED', 'Business information is currently unavailable.', 503);
   }
-  if (name === 'create_appointment' && req.get('x-retell-signature') && !context) {
-    throw invalid('Booking calls require the signed name, call, and args envelope.');
-  }
-  return { args, context };
+  const context = { callId: envelope.call.call_id, agentId: envelope.call.agent_id,
+    callerNumber: optionalCaller(envelope.call.from_number), configurationVersionId: publication.versionId };
+  if (name !== 'get_business_information' && !await store.callContext(business.id, context)) throw contextRequired();
+  return { args: envelope.args, context, business };
 }

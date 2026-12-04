@@ -1,46 +1,42 @@
 {
   "type": "object",
   "properties": {
-    "business_id": {
-      "type": "string",
-      "description": "Use YOUR_BUSINESS_ID for this agent's assigned business."
-    },
     "service_id": {
       "type": "string",
-      "description": "The verified service id collected during the conversation."
+      "description": "Copy the verified service ID from get_services."
     },
     "customer_name": {
       "type": "string",
-      "description": "The verified customer name collected during the conversation."
+      "description": "Verified caller information for customer name."
     },
     "customer_phone": {
       "type": "string",
-      "description": "The verified customer phone collected during the conversation."
+      "description": "Verified caller information for customer phone."
     },
     "service_address": {
       "type": "string",
-      "description": "The verified service address collected during the conversation."
+      "description": "Verified caller information for service address."
     },
     "appointment_start": {
       "type": "string",
-      "description": "Copy the selected available slot start exactly, including its timezone offset."
+      "description": "Copy the selected slot start exactly, including its timezone offset."
     },
     "problem_description": {
       "type": "string",
-      "description": "The verified problem description collected during the conversation."
+      "description": "Verified caller information for problem description."
     },
     "sms_consent": {
       "type": "boolean",
-      "description": "Set true only after the caller explicitly agrees to receive a booking confirmation text at customer_phone. Otherwise omit or set false. The text is attempted after the call ends."
+      "description": "Set true only after the caller agrees to receive a confirmation text at customer_phone."
     }
   },
   "required": [
-    "business_id",
     "service_id",
     "customer_name",
     "customer_phone",
     "service_address",
     "appointment_start",
     "problem_description"
-  ]
+  ],
+  "additionalProperties": false
 }

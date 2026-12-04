@@ -16,5 +16,5 @@ export function demoServices(businessId = 'demo-business'): Service[] {
     { id: 'drain-cleaning', name: 'Drain Cleaning', description: 'Clearing blocked household drains', aliases: ['blocked drain', 'clogged drain', 'blocked sink drain'], durationMinutes: 60, emergencyEligible: false },
     { id: 'fixture-repair', name: 'Fixture Repair', description: 'Repair of household faucets and toilets', aliases: ['leaking faucet', 'running toilet', 'tap repair'], durationMinutes: 45, emergencyEligible: false },
     { id: 'water-heater-assessment', name: 'Water Heater Assessment', description: 'Assessment of domestic water heater problems', aliases: ['water heater problem', 'no hot water', 'water heater inspection'], durationMinutes: 90, emergencyEligible: false },
-  ].map(s => ({ ...s, id: businessId === 'demo-business' ? s.id : `${businessId}:${s.id}`, businessId, active: true, price: null }));
+  ].map(s => ({ ...s, id: businessId === 'demo-business' ? s.id : `${businessId}:${s.id}`, businessId, active: true }));
 }

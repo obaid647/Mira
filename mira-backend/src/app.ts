@@ -41,7 +41,7 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
     res.json({ success: true, status: 'ready' });
   });
   const bookingNotifications = env.SMS_ENABLED ? notifications : undefined;
-  app.use('/api/retell', retellRoutes(env, store, new AvailabilityService(store, calendar, now), new AppointmentService(store, calendar, lock, now, bookingNotifications), now));
+  app.use('/api/retell', retellRoutes(env, store, new AvailabilityService(store, calendar, now), new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now));
   app.post('/api/webhooks/retell', async (req, res) => {
     await verifySignature(req, env);
     await handleWebhook(store, req.body, env);
@@ -59,7 +59,7 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
       res.json(await connections.callback(query.state, query.code, Boolean(query.error)));
     });
   }
-  app.use(docsRoutes('YOUR_BUSINESS_ID', now()));
+  app.use(docsRoutes(now()));
   app.use((_req, _res, next) => next(new AppError('NOT_FOUND', 'Endpoint not found.', 404)));
   app.use(errorHandler(logger));
   return app;

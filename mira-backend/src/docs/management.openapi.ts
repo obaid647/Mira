@@ -8,7 +8,7 @@ function operation(summary: string, security: object[], schema?: string, paramet
   return { summary, tags: ['Management'], security, parameters, ...(schema ? { requestBody: body(schema) } : {}), responses: {
     [status]: { description: 'Operation completed. Credentials return their secret only on creation; connection responses never contain tokens.' },
     '400': { description: 'Invalid input or expired OAuth state.' }, '401': { description: 'Invalid credential, permission or tenant.' },
-    '404': { description: 'Resource not found.' }, '409': { description: 'Configuration assigned elsewhere, unresolved bookings or stale connection.' }, '503': { description: 'Provider unavailable or Google revocation pending.' },
+    '404': { description: 'Resource not found.' }, '409': { description: 'CONFIGURATION_MANAGED_BY_IMPORT, conflicting assignment, unresolved booking, or stale connection.' }, '503': { description: 'Provider unavailable or Google revocation pending.' },
   } };
 }
 const root = '/api/operator/businesses', calendar = '/api/businesses/{businessId}/google-calendar';

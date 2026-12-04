@@ -11,6 +11,14 @@ export function operatorRoutes(env: Env, store: Store, db: PrismaClient, lock: B
   const router = Router();
   router.use(authenticate(env, store, true));
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  const editDraft = <T>(businessId: string, update: () => Promise<T>) => lock.withBusinessLock(businessId, async assertHeld => {
+    const business = await db.business.findUnique({ where: { id: businessId }, select: { activeConfigurationId: true } });
+    if (business?.activeConfigurationId) {
+      throw new AppError('CONFIGURATION_MANAGED_BY_IMPORT', 'Publish changes through the business import workflow.', 409);
+    }
+    assertHeld();
+    return update();
+  });
   router.get('/', async (_req, res) => res.json({ businesses: await db.business.findMany({ orderBy: { id: 'asc' } }) }));
   router.post('/', async (req, res) => {
     const input = businessCreateSchema.parse(req.body);
@@ -27,16 +35,16 @@ export function operatorRoutes(env: Env, store: Store, db: PrismaClient, lock: B
   });
   router.patch('/:businessId', async (req, res) => {
     const id = identifier.parse(req.params.businessId), input = businessUpdateSchema.parse(req.body);
-    const business = await lock.withBusinessLock(id, async () => db.business.update({ where: { id }, data: input as Prisma.BusinessUpdateInput }));
+    const business = await editDraft(id, () => db.business.update({ where: { id }, data: input as Prisma.BusinessUpdateInput }));
     res.json(business);
   });
   router.post('/:businessId/services', async (req, res) => {
     const businessId = identifier.parse(req.params.businessId), data = serviceCreateSchema.parse(req.body);
-    res.status(201).json(await lock.withBusinessLock(businessId, async () => db.service.create({ data: { ...data, businessId, id: randomUUID() } })));
+    res.status(201).json(await editDraft(businessId, () => db.service.create({ data: { ...data, businessId, id: randomUUID() } })));
   });
   router.patch('/:businessId/services/:serviceId', async (req, res) => {
     const businessId = identifier.parse(req.params.businessId), id = identifier.parse(req.params.serviceId), data = serviceUpdateSchema.parse(req.body);
-    res.json(await lock.withBusinessLock(businessId, async () => db.service.update({ where: { id_businessId: { id, businessId } }, data })));
+    res.json(await editDraft(businessId, () => db.service.update({ where: { id_businessId: { id, businessId } }, data })));
   });
   router.put('/:businessId/retell-routing', async (req, res) => {
     const businessId = identifier.parse(req.params.businessId), { agentId, numbers } = routingSchema.parse(req.body);

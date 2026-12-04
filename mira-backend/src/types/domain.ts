@@ -7,12 +7,14 @@ export interface Business {
   receptionistInstructions?: string; googleSubject?: string | null;
   minimumNoticeMinutes: number; bufferBeforeMinutes: number; bufferAfterMinutes: number;
   bookingHorizonDays: number; slotIntervalMinutes: number;
+  publication?: { versionId: string; fixture: boolean; publicEmail?: string; marketingEmail?: string; leadCapture: boolean; directBooking: boolean };
 }
+export type BookingPolicy = Pick<Business, 'minimumNoticeMinutes' | 'bufferBeforeMinutes' | 'bufferAfterMinutes'>;
 export interface Service {
   id: string; businessId: string; name: string; description: string; aliases: string[];
-  durationMinutes: number; price: string | null; active: boolean; emergencyEligible: boolean;
+  durationMinutes: number | null; active: boolean; emergencyEligible: boolean; bookingPolicy?: BookingPolicy;
 }
-export interface CallContext { callId: string; agentId: string; callerNumber?: string }
+export interface CallContext { callId: string; agentId: string; callerNumber?: string; configurationVersionId?: string }
 export interface BookingInput {
   business_id: string; service_id: string; customer_name: string; customer_phone: string;
   service_address: string; appointment_start: string; problem_description: string;
@@ -48,8 +50,8 @@ export interface Store {
   businessByNumber(number: string): Promise<Business | null>;
   apiCredential(hash: string): Promise<{ id: string; businessId: string; kind: string; revokedAt: Date | null } | null>;
   callContext(businessId: string, context: CallContext, loaded?: boolean): Promise<boolean>;
-  services(businessId: string): Promise<Service[]>;
-  service(businessId: string, id: string): Promise<Service | null>;
+  services(businessId: string, versionId?: string): Promise<Service[]>;
+  service(businessId: string, id: string, versionId?: string): Promise<Service | null>;
   attempt(id: string, businessId: string): Promise<Attempt | null>;
   callBookingAttempts(businessId: string, callId: string): Promise<Attempt[]>;
   appointment(id: string, businessId: string): Promise<Appointment | null>;
@@ -58,7 +60,7 @@ export interface Store {
   confirm(attempt: Attempt, queueSms?: boolean): Promise<Appointment>;
   reservations(businessId: string, calendarId: string, range: Interval, excludeRequestId?: string): Promise<Interval[]>;
   unresolved(businessId: string): Promise<Attempt[]>;
-  createLead(input: LeadInput, fingerprint: string, context?: CallContext): Promise<{ id: string }>;
+  createLead(input: LeadInput, fingerprint: string, context?: CallContext, allowNew?: boolean): Promise<{ id: string }>;
   recordWebhook(update: WebhookUpdate): Promise<void>;
 }
 export interface BookingLock {

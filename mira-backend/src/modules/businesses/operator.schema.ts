@@ -8,11 +8,10 @@ export const businessCreateSchema = businessConfigSchema.extend({
   address: z.string().trim().min(1).max(1000), serviceArea: z.array(z.string().trim().min(1).max(200)).max(100),
   receptionistInstructions: z.string().max(20000).default(''), isSampleData: z.boolean().default(false),
 }).strict();
-export const businessUpdateSchema = businessCreateSchema.omit({ id: true }).partial().strict();
+export const businessUpdateSchema = businessCreateSchema.omit({ id: true, isSampleData: true }).partial().strict();
 export const serviceCreateSchema = z.object({
   name: z.string().trim().min(1).max(200), description: z.string().trim().min(1).max(2000),
   aliases: z.array(z.string().trim().min(1).max(200)).max(100), durationMinutes: z.number().int().min(1).max(1440),
-  price: z.string().regex(/^\d{1,8}(\.\d{1,2})?$/).nullable().default(null),
   active: z.boolean().default(true), emergencyEligible: z.boolean().default(false),
 }).strict();
 export const serviceUpdateSchema = serviceCreateSchema.partial().strict();

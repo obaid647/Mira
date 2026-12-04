@@ -3,9 +3,9 @@ import helmet from 'helmet';
 import swaggerUi from 'swagger-ui-express';
 import { createOpenApiDocument } from './openapi.js';
 
-export function docsRoutes(businessId: string, now: Date) {
+export function docsRoutes(now: Date) {
   const router = Router();
-  const document = createOpenApiDocument(businessId, now);
+  const document = createOpenApiDocument(now);
   router.get('/openapi.json', (_req, res) => res.json(document));
   router.use('/docs',
     // Keep Helmet's CSP, but allow local HTTP assets rather than upgrading them to HTTPS.

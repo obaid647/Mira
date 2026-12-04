@@ -1,26 +1,23 @@
 import { z } from 'zod';
 import { DateTime } from 'luxon';
-import { businessInput, hoursSchema } from '../modules/businesses/business.schema.js';
-import { serviceInput } from '../modules/services/service.schema.js';
-import { availabilitySchema, bookingSchema } from '../modules/appointments/appointment.schema.js';
-import { leadSchema } from '../modules/leads/lead.schema.js';
+import { hoursSchema } from '../modules/businesses/business.schema.js';
+import { callSchema } from '../integrations/retell/retell.adapter.js';
+import { retellArguments, type RetellFunction } from '../integrations/retell/retell.schemas.js';
 import { webhookPayloadSchema } from '../modules/calls/call.webhook.js';
 import { managementPaths, managementSchemas } from './management.openapi.js';
 
-const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
 const jsonResponse = (name: string, description: string) => ({
   description, content: { 'application/json': { schema: ref(name) } },
 });
 const inputSchema = (schema: z.ZodType) => {
-  // Input mode documents strings before normalization and makes defaulted fields optional.
   const { $schema: _dialect, ...json } = z.toJSONSchema(schema, { io: 'input' });
   return json;
 };
 const success = z.literal(true);
 const sample = { success, is_sample_data: z.boolean() };
 const service = z.object({
-  id: z.string(), name: z.string(), duration_minutes: z.number().int().positive(),
-  price: z.string().nullable(), emergency_eligible: z.boolean(),
+  id: z.string(), name: z.string(), duration_minutes: z.number().int().positive().nullable(), emergency_eligible: z.boolean(),
 });
 const candidate = z.object({ id: z.string(), name: z.string(), description: z.string(), active: z.boolean() });
 const verificationResponse = z.union([
@@ -28,124 +25,107 @@ const verificationResponse = z.union([
   z.object({ ...sample, service_found: z.literal(false), match_status: z.enum(['unknown', 'ambiguous', 'unsupported']), service: z.null(), candidates: z.array(candidate) }),
 ]);
 
-export function createOpenApiDocument(businessId: string, now: Date) {
+export function createOpenApiDocument(now: Date) {
   let exampleDay = DateTime.fromJSDate(now, { zone: 'America/Toronto' }).plus({ days: 1 }).startOf('day');
   while (exampleDay.weekday > 5) exampleDay = exampleDay.plus({ days: 1 });
-  const base = { business_id: businessId };
   const errors = {
-    '400': jsonResponse('Error', 'INVALID_REQUEST: malformed JSON, invalid fields, or a date outside the booking window.'),
-    '401': jsonResponse('Error', 'UNAUTHORIZED: missing/invalid credentials or a business not authorized for this key.'),
+    '400': jsonResponse('Error', 'INVALID_REQUEST: malformed JSON or invalid arguments.'),
+    '401': jsonResponse('Error', 'UNAUTHORIZED: invalid signature, credential, or tenant routing.'),
     '413': jsonResponse('Error', 'INVALID_REQUEST: JSON body exceeds 1 MB.'),
-    '500': jsonResponse('Error', 'BOOKING_FAILED: the action could not be completed.'),
+    '500': jsonResponse('Error', 'The action could not be completed.'),
   };
-  const businessErrors = {
+  const toolErrors = {
     ...errors,
-    '404': jsonResponse('Error', 'BUSINESS_NOT_FOUND or SERVICE_NOT_FOUND, where applicable.'),
-    '503': jsonResponse('Error', 'BUSINESS_CONFIGURATION_ERROR: business or service configuration needs attention.'),
+    '404': jsonResponse('Error', 'BUSINESS_NOT_FOUND or SERVICE_NOT_FOUND.'),
+    '409': jsonResponse('Error', 'BUSINESS_CONTEXT_REQUIRED or CAPABILITY_UNAVAILABLE. Scheduling or idempotency conflicts can also return 409.'),
+    '503': jsonResponse('Error', 'BUSINESS_CONFIGURATION_UNPUBLISHED, BUSINESS_CONFIGURATION_ERROR, CALENDAR_UNAVAILABLE, or BOOKING_RECONCILIATION_REQUIRED.'),
   };
-  const functionOperation = (operationId: string, summary: string, schema: string, example: object,
-    response: string, description: string, extraResponses: object = {}) => ({
-    tags: ['Functions'], operationId, summary, description,
-    security: [{ ApiKey: [] }],
-    requestBody: { required: true, content: { 'application/json': { schema: ref(schema), example } } },
-    responses: { '200': jsonResponse(response, 'Request completed successfully.'), ...businessErrors, ...extraResponses },
+  const callExample = { call_id: 'REPLACE_WITH_CALL_ID', agent_id: 'REPLACE_WITH_AGENT_ID', call_type: 'web_call' };
+  const functionOperation = (name: RetellFunction, summary: string, schema: string, response: string, args: object, description: string) => ({
+    tags: ['Functions'], operationId: name, summary, description, security: [{ ApiKey: [], RetellSignature: [] }],
+    requestBody: { required: true, content: { 'application/json': {
+      schema: { type: 'object', required: ['name', 'call', 'args'], properties: {
+        name: { const: name }, call: ref('RetellCall'), args: ref(schema),
+      } }, example: { name, call: callExample, args },
+    } } },
+    responses: { '200': jsonResponse(response, 'Request completed successfully.'), ...toolErrors },
   });
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Mira API', version: '0.1.0',
+      title: 'Mira API', version: '0.2.0',
       description: [
-        'Direct endpoint testing: enter a business tools credential as x-api-key and replace YOUR_BUSINESS_ID in examples. Operator and management credentials have separate permissions.',
-        'Function examples use flat JSON with a business placeholder. Replace service IDs and contact details using that business catalog. Signed Retell calls must first retrieve business information.',
-        'Start with business information and service verification. For availability, choose a future date within the business booking window; the example is the next weekday in America/Toronto. Copy an exact available_slots[].start into the appointment request.',
-        '**Creating appointments and leads performs real writes.** A booking can create a Google Calendar event. Use a new booking_request_id or lead_request_id for each new operation; keep the ID and payload unchanged when retrying. With SMS enabled, explicit sms_consent=true queues a confirmation; manual API bookings send after saving and Retell bookings wait for call completion.',
-        'Live Retell function calls use the same API key plus x-retell-signature and a signed {name, call, args} envelope. The name uses underscores (for example create_appointment); call contains call_id, agent_id, and optionally from_number. Send the flat fields inside args. Omit booking_request_id for signed bookings: the server assigns it from verified call context; a legacy supplied ID is validated and ignored. Signed args-only bookings are rejected. Swagger examples use the manual flat contract.',
-        'Provider credentials, database setup, and Google consent are still required for the corresponding operations. /health checks the process; /ready checks only the database.',
+        'Retell functions require a tenant tools key and a fresh Retell signature over the exact request body. The backend resolves the tenant from the signed agent and called number. Start with get_business_information.',
+        'Use the published service catalogue for service IDs. Copy the returned slot start into the appointment request.',
+        '**Creating appointments and leads performs real writes.** The backend assigns booking request IDs. Use a stable lead_request_id and the same arguments for retries. Agreed booking confirmation SMS is dispatched after the call.',
       ].join('\n\n'),
     },
     servers: [{ url: '/', description: 'This backend' }],
     tags: [
       { name: 'Health', description: 'Process health and database readiness.' },
-      { name: 'Functions', description: 'API-key-authorized direct function testing.' },
-      { name: 'Webhooks', description: 'Retell-signed events; an API key cannot replace a signature.' },
+      { name: 'Functions', description: 'Retell-signed calls with a tenant tools credential.' },
+      { name: 'Webhooks', description: 'Retell-signed events.' },
     ],
     paths: {
       ...managementPaths,
       '/health': { get: {
         tags: ['Health'], operationId: 'health', summary: 'Check process health', security: [],
-        responses: { '200': jsonResponse('Health', 'Process is running; no provider calls are made.') },
+        responses: { '200': jsonResponse('Health', 'Process is running.') },
       } },
       '/ready': { get: {
         tags: ['Health'], operationId: 'ready', summary: 'Check database readiness', security: [],
-        responses: { '200': jsonResponse('Ready', 'Database is reachable.'), '503': jsonResponse('Error', 'DATABASE_UNAVAILABLE: database is unreachable.') },
+        responses: { '200': jsonResponse('Ready', 'Database is reachable.'), '503': jsonResponse('Error', 'Database is unreachable.') },
       } },
-      '/api/retell/get-business-information': { post: functionOperation(
-        'getBusinessInformation', 'Get business information', 'BusinessInput', base, 'BusinessInformation',
-        'Returns configured business details, policies, hours, and current local time.',
-      ) },
-      '/api/retell/get-services': { post: functionOperation(
-        'getServices', 'Verify a requested service', 'ServiceInput', { ...base, service_query: 'leaking basement pipe' }, 'ServiceVerification',
-        'Verify the caller request against the configured catalog. Only book when match_status is supported. For ambiguous results, clarify using candidates and verify again.',
-      ) },
-      '/api/retell/check-availability': { post: functionOperation(
-        'checkAvailability', 'Find available appointment slots', 'AvailabilityInput',
-        { ...base, service_id: 'pipe-repair', date: exampleDay.toISODate(), period: 'morning' }, 'Availability',
-        'Choose a future date within the configured booking window. Returns up to three slots, honoring business hours, notice, buffers, and live calendar occupancy. Copy the selected start exactly when booking.',
-        { '503': jsonResponse('Error', 'CALENDAR_UNAVAILABLE or BUSINESS_CONFIGURATION_ERROR: availability cannot be checked.') },
-      ) },
-      '/api/retell/create-appointment': { post: functionOperation(
-        'createAppointment', 'Create an appointment (writes data)', 'BookingInput', {
-          ...base, service_id: 'pipe-repair', customer_name: 'Sample Caller', customer_phone: '+15195550123',
-          service_address: '123 Sample Street, Cambridge, ON', appointment_start: exampleDay.set({ hour: 9 }).toISO(),
-          problem_description: 'Basement pipe leaking', sms_consent: false, booking_request_id: 'manual-test:booking:1',
-        }, 'Appointment',
-        'Creates a real booking and calendar event. Replace appointment_start with an exact slot returned by check-availability. Supply a unique booking_request_id for a new manual booking and reuse it with the same payload for retries. Phone numbers normalize to E.164. sms_consent defaults to false; true queues one confirmation if SMS is enabled. Manual bookings send after saving; signed Retell bookings wait for call completion. SMS failure never reverses a saved appointment, and confirmation responses do not assert SMS delivery. Signed Retell envelopes omit booking_request_id because the server assigns it.',
-        {
-          '409': jsonResponse('Error', 'SLOT_UNAVAILABLE, IDEMPOTENCY_CONFLICT, or BOOKING_IN_PROGRESS: choose a new slot, resolve a conflicting ID, or retry the unchanged request as appropriate.'),
-          '503': jsonResponse('Error', 'CALENDAR_UNAVAILABLE, DATABASE_UNAVAILABLE, BUSINESS_CONFIGURATION_ERROR, BOOKING_FAILED, or BOOKING_RECONCILIATION_REQUIRED. An uncertain booking is not confirmed; retain its ID for recovery.'),
-        },
-      ) },
-      '/api/retell/create-lead': { post: functionOperation(
-        'createLead', 'Save a lead (writes data)', 'LeadInput', {
-          ...base, service_requested: 'pipe leak', notes: 'Urgent request; callback needed', urgency: 'urgent',
-          caller_number: '+15195550123', customer_name: 'Sample Caller', lead_request_id: 'manual-test:lead:1',
-        }, 'Lead',
-        'Saves a real lead. Contact fields are optional; urgency defaults to unknown. Use a new lead_request_id for a new lead and retain the same ID and payload for retries. This records a message without sending notifications or promising a callback time.',
-        { '409': jsonResponse('Error', 'IDEMPOTENCY_CONFLICT: the identifier was already used for a different request.') },
-      ) },
+      '/api/retell/get-business-information': { post: functionOperation('get_business_information', 'Get business information',
+        'BusinessInput', 'BusinessInformation', {}, 'Loads the active version and returns approved public facts, usable capabilities, and local time.') },
+      '/api/retell/get-services': { post: functionOperation('get_services', 'Verify a requested service', 'ServiceInput', 'ServiceVerification',
+        { service_query: 'service requested by the caller' }, 'Verifies services against the published catalogue. Clarify ambiguous results.') },
+      '/api/retell/check-availability': { post: functionOperation('check_availability', 'Find available appointment slots', 'AvailabilityInput', 'Availability',
+        { service_id: 'REPLACE_WITH_VERIFIED_SERVICE_ID', date: exampleDay.toISODate(), period: 'morning' },
+        'Returns up to three available slots for approved direct-booking services.') },
+      '/api/retell/create-appointment': { post: functionOperation('create_appointment', 'Create an appointment', 'BookingInput', 'Appointment', {
+        service_id: 'REPLACE_WITH_VERIFIED_SERVICE_ID', customer_name: 'Sample Caller', customer_phone: '+15195550123',
+        service_address: '123 Example Street', appointment_start: exampleDay.set({ hour: 9 }).toISO(),
+        problem_description: 'Customer request', sms_consent: false,
+      }, 'Books an approved direct service using an exact available slot. Confirmation SMS requires explicit consent and waits for call completion.') },
+      '/api/retell/create-lead': { post: functionOperation('create_lead', 'Save a lead', 'LeadInput', 'Lead',
+        { service_requested: 'service request', notes: 'Callback requested', urgency: 'routine', lead_request_id: 'lead:one' },
+        'Records a lead for a business with lead capture enabled. Reuse the request ID and arguments when retrying.') },
       '/api/webhooks/retell': { post: {
         tags: ['Webhooks'], operationId: 'retellWebhook', summary: 'Receive a signed Retell call event',
-        description: 'Requires a genuine x-retell-signature for the exact JSON bytes, with a timestamp within five minutes. API keys do not authorize webhooks. The agent and inbound number must map to the same business; existing call ownership cannot change.',
+        description: 'Requires a genuine signature for the exact JSON body. The agent and inbound number must map to the same business.',
         security: [{ RetellSignature: [] }],
         requestBody: { required: true, content: { 'application/json': { schema: ref('WebhookInput'), example: {
-          event: 'call_ended', call: { call_id: 'sample-call', agent_id: 'REPLACE_WITH_CONFIGURED_AGENT_ID', call_status: 'ended' },
+          event: 'call_ended', call: { ...callExample, call_status: 'ended' },
         } } } },
-        responses: { '204': { description: 'Event acknowledged; no response body.' }, ...errors },
+        responses: { '204': { description: 'Event acknowledged.' }, ...errors },
       } },
     },
     components: {
       securitySchemes: {
-        ApiKey: { type: 'apiKey', in: 'header', name: 'x-api-key', description: 'A revocable business credential. Tools credentials authorize receptionist endpoints; management credentials authorize only their business calendar lifecycle.' },
-        OperatorKey: { type: 'apiKey', in: 'header', name: 'x-operator-key', description: 'The operator credential for manual provisioning and calendar administration. Cannot execute receptionist tools.' },
-        RetellSignature: { type: 'apiKey', in: 'header', name: 'x-retell-signature', description: 'A fresh Retell signature for the exact request body; not your API key or Retell secret.' },
+        ApiKey: { type: 'apiKey', in: 'header', name: 'x-api-key', description: 'Revocable tenant credential scoped to tools or calendar management.' },
+        OperatorKey: { type: 'apiKey', in: 'header', name: 'x-operator-key', description: 'Provisioning and calendar administration credential.' },
+        RetellSignature: { type: 'apiKey', in: 'header', name: 'x-retell-signature', description: 'Fresh Retell signature for the exact request body.' },
       },
       schemas: {
         ...managementSchemas,
-        BusinessInput: inputSchema(businessInput), ServiceInput: inputSchema(serviceInput),
-        AvailabilityInput: inputSchema(availabilitySchema), BookingInput: inputSchema(bookingSchema),
-        LeadInput: inputSchema(leadSchema), WebhookInput: inputSchema(webhookPayloadSchema),
+        BusinessInput: inputSchema(retellArguments.get_business_information), ServiceInput: inputSchema(retellArguments.get_services),
+        AvailabilityInput: inputSchema(retellArguments.check_availability), BookingInput: inputSchema(retellArguments.create_appointment),
+        LeadInput: inputSchema(retellArguments.create_lead), RetellCall: inputSchema(callSchema), WebhookInput: inputSchema(webhookPayloadSchema),
         Health: inputSchema(z.object({ success, status: z.literal('ok') })),
         Ready: inputSchema(z.object({ success, status: z.literal('ready') })),
         BusinessInformation: inputSchema(z.object({
-          ...sample, business_id: z.string(), name: z.string(), address: z.string(), phone_number: z.string(),
-          timezone: z.string(), operating_hours: hoursSchema, service_area: z.array(z.string()),
-          policies: z.record(z.string(), z.string()), receptionist_instructions: z.string(), current_local_time: z.iso.datetime({ offset: true }),
+          ...sample, configuration_version_id: z.string(), name: z.string(), address: z.string().nullable(), phone_number: z.string().nullable(),
+          email: z.string().nullable(), marketing_email: z.string().nullable(), timezone: z.string(), operating_hours: hoursSchema,
+          service_area: z.array(z.string()), current_local_time: z.iso.datetime({ offset: true }),
+          capabilities: z.object({
+            direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.literal(false), knowledge_search: z.literal(false),
+            customer_verification: z.literal(false), transfer: z.literal(false), reminders: z.literal(false), service_area_check: z.literal(false),
+          }),
         })),
         ServiceVerification: inputSchema(verificationResponse),
         Availability: inputSchema(z.object({
-          ...sample, timezone: z.string(), available_slots: z.array(z.object({
-            start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }),
-          })).max(3),
+          ...sample, timezone: z.string(), available_slots: z.array(z.object({ start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }) })).max(3),
         })),
         Appointment: inputSchema(z.object({
           ...sample, appointment_id: z.string(), booking_request_id: z.string(), status: z.literal('confirmed'),
