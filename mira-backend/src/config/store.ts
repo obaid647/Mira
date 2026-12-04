@@ -13,11 +13,11 @@ export function createStore(db: PrismaClient): Store {
     businessByNumber: number => businesses.byNumber(number),
     apiCredential: secretHash => db.businessApiKey.findUnique({ where: { secretHash }, select: { id: true, businessId: true, kind: true, revokedAt: true } }),
     callContext: (businessId, context, loaded) => calls.context(businessId, context, loaded),
-    services: id => services.list(id), service: (businessId, id) => services.byId(businessId, id),
+    services: (id, versionId) => services.list(id, versionId), service: (businessId, id, versionId) => services.byId(businessId, id, versionId),
     attempt: (id, businessId) => appointments.attempt(id, businessId), appointment: (id, businessId) => appointments.appointment(id, businessId),
     callBookingAttempts: (businessId, callId) => appointments.callBookingAttempts(businessId, callId),
     prepare: (a, c) => appointments.prepare(a, c), markAttempt: (id, businessId, state, code) => appointments.mark(id, businessId, state, code),
     confirm: (a, queueSms) => appointments.confirm(a, queueSms), reservations: (businessId, id, range, exclude) => appointments.reservations(businessId, id, range, exclude),
-    unresolved: businessId => appointments.unresolved(businessId), createLead: (input, fp, context) => leads.create(input, fp, context), recordWebhook: u => calls.record(u),
+    unresolved: businessId => appointments.unresolved(businessId), createLead: (input, fp, context, allowNew) => leads.create(input, fp, context, allowNew), recordWebhook: u => calls.record(u),
   };
 }

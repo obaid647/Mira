@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { DateTime } from 'luxon';
-export const businessInput = z.object({ business_id: z.string().trim().min(1).max(128) }).strict();
 export const hoursSchema = z.record(z.string().regex(/^[1-7]$/), z.array(z.object({
   open: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   close: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
