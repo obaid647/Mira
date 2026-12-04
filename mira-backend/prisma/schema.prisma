@@ -49,6 +49,10 @@ model Business {
   retellAgentId        String?  @unique
   receptionistInstructions String @default("")
   isSampleData         Boolean  @default(false)
+  activeConfigurationId String?
+  activeConfiguration ConfigurationVersion? @relation("ActiveConfiguration", fields: [activeConfigurationId, id], references: [id, businessId], onDelete: Restrict, onUpdate: Restrict)
+  configurationVersions ConfigurationVersion[] @relation("BusinessVersions")
+  configurationImports ImportBatch[]
   minimumNoticeMinutes Int      @default(120)
   bufferBeforeMinutes  Int      @default(0)
   bufferAfterMinutes   Int      @default(15)
@@ -126,14 +130,17 @@ model Service {
   name              String
   description       String
   aliases           String[]
-  durationMinutes   Int
-  price             Decimal? @db.Decimal(10, 2)
+  durationMinutes   Int?
+  bookingPolicy     Json?
+  externalId        String?
   active            Boolean @default(true)
   emergencyEligible Boolean @default(false)
   business          Business @relation(fields: [businessId], references: [id])
   appointments      Appointment[]
   bookingAttempts   BookingAttempt[]
+  profiles          ServiceProfile[]
   @@unique([id, businessId])
+  @@unique([businessId, externalId])
   @@index([businessId, active])
 }
 
@@ -241,6 +248,8 @@ model CallLog {
   recordingUrl  String?
   lifecycleRank Int @default(0)
   businessInformationRetrievedAt DateTime? @db.Timestamptz(3)
+  configurationVersionId String?
+  configurationVersion ConfigurationVersion? @relation(fields: [configurationVersionId, businessId], references: [id, businessId], onDelete: Restrict, onUpdate: Restrict)
   startedAt     DateTime? @db.Timestamptz(3)
   endedAt       DateTime? @db.Timestamptz(3)
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
@@ -277,4 +286,108 @@ model WebhookReceipt {
   business     Business @relation(fields: [businessId], references: [id])
   receivedAt   DateTime @default(now()) @db.Timestamptz(3)
   @@unique([event, retellCallId])
+}
+
+enum ImportClassification {
+  FIXTURE
+  CLIENT
+}
+
+enum ImportFileKind {
+  WORKBOOK
+  KNOWLEDGE
+}
+
+enum ConfigurationAction {
+  PUBLISH
+  ROLLBACK
+}
+
+model ImportBatch {
+  id             String @id @default(uuid())
+  businessId     String
+  classification ImportClassification
+  fingerprint    String
+  actor          String
+  diagnostics    Json
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  business       Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  sources        ImportSource[]
+  versions       ConfigurationVersion[]
+  @@unique([id, businessId])
+  @@unique([businessId, fingerprint])
+}
+
+model ImportSource {
+  batchId    String
+  businessId String
+  kind       ImportFileKind
+  sha256     String
+  bytes      Bytes
+  batch      ImportBatch @relation(fields: [batchId, businessId], references: [id, businessId], onDelete: Restrict)
+  @@id([batchId, businessId, kind])
+}
+
+model ConfigurationVersion {
+  id               String @id @default(uuid())
+  businessId       String
+  batchId          String
+  label            String
+  knowledgeLabel   String?
+  configuration    Json
+  approval         Json?
+  approvedAt       DateTime? @db.Timestamptz(3)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  business         Business @relation("BusinessVersions", fields: [businessId], references: [id], onDelete: Restrict)
+  activeFor        Business[] @relation("ActiveConfiguration")
+  batch            ImportBatch @relation(fields: [batchId, businessId], references: [id, businessId], onDelete: Restrict)
+  profiles         ServiceProfile[]
+  entries          KnowledgeEntry[]
+  calls            CallLog[]
+  activations      ConfigurationActivation[] @relation("ActivatedVersion")
+  previousIn       ConfigurationActivation[] @relation("PreviousVersion")
+  @@unique([id, businessId])
+  @@unique([batchId, businessId])
+  @@unique([businessId, label])
+}
+
+model ServiceProfile {
+  versionId   String
+  businessId  String
+  serviceId   String
+  sourceRow   Int
+  details     Json
+  version     ConfigurationVersion @relation(fields: [versionId, businessId], references: [id, businessId], onDelete: Restrict)
+  service     Service @relation(fields: [serviceId, businessId], references: [id, businessId], onDelete: Restrict)
+  knowledge   KnowledgeEntry[]
+  @@id([versionId, businessId, serviceId])
+  @@index([serviceId, businessId])
+}
+
+model KnowledgeEntry {
+  versionId   String
+  businessId  String
+  questionId  String
+  serviceId   String?
+  section     String
+  paragraph   Int
+  question    String
+  answer      String
+  version     ConfigurationVersion @relation(fields: [versionId, businessId], references: [id, businessId], onDelete: Restrict)
+  profile     ServiceProfile? @relation(fields: [versionId, businessId, serviceId], references: [versionId, businessId, serviceId], onDelete: Restrict)
+  @@id([versionId, businessId, questionId])
+}
+
+model ConfigurationActivation {
+  id                String @id @default(uuid())
+  businessId        String
+  versionId         String
+  previousVersionId String?
+  action            ConfigurationAction
+  actor             String
+  activatedAt       DateTime @default(now()) @db.Timestamptz(3)
+  version           ConfigurationVersion @relation("ActivatedVersion", fields: [versionId, businessId], references: [id, businessId], onDelete: Restrict)
+  previousVersion   ConfigurationVersion? @relation("PreviousVersion", fields: [previousVersionId, businessId], references: [id, businessId], onDelete: Restrict)
+  @@index([businessId, activatedAt])
+  @@index([versionId, businessId])
 }

@@ -45,10 +45,10 @@ GET `/api/operator/businesses` lists businesses; GET `/:businessId` returns conf
 POST `/:businessId/services`:
 
 ```json
-{ "name": "Pipe repair", "description": "Domestic pipe repairs", "aliases": ["leaking pipe"], "durationMinutes": 60, "price": "125.00", "active": true, "emergencyEligible": false }
+{ "name": "Pipe repair", "description": "Domestic pipe repairs", "aliases": ["leaking pipe"], "durationMinutes": 60, "active": true, "emergencyEligible": false }
 ```
 
-The server generates the service ID. PATCH `/:businessId/services/:serviceId` updates fields or sets `active:false`. Referenced records are never deleted. Send `price:null` when pricing is unavailable; agents must not invent a quote.
+The server generates draft service IDs. Before first publication, PATCH `/:businessId/services/:serviceId` can edit or deactivate a draft service. Referenced services are retained. After first publication, edits to business facts and service records return `CONFIGURATION_MANAGED_BY_IMPORT`. Publish revisions through the [import CLI](configuration-import.md).
 
 PUT `/:businessId/retell-routing`:
 
@@ -74,9 +74,9 @@ The SMS dispatcher and reconciliation are privileged backend workers. Notificati
 2. Configure the new operator credential, Google encryption keyring and backend callback URI. Existing `API_KEY`, `DEMO_BUSINESS_ID`, `GOOGLE_REFRESH_TOKEN`, `GOOGLE_CALENDAR_ID` and `RETELL_AGENT_ID` no longer authorize or configure runtime tenants.
 3. Run `npm run db:deploy`, then deploy the new application. Existing business/customer/appointment records and event IDs are preserved. Existing calendar references are retained as disconnected connection records.
 4. Provision business keys and explicit routing. Reconnect each business through OAuth. For a legacy connection, the callback verifies live write access to the original calendar before restoring it and binding unresolved legacy attempts to the verified Google account. Recovery remains blocked if the original calendar cannot be verified.
-5. Update each Retell agent's business-specific schemas, credential and required startup prompt. Verify provider access and bookings. Retire the old environment refresh token and ignored `.oauth-credentials.json` only after successful reconnection; neither is read by the new runtime.
+5. Publish each approved configuration and update every Retell agent to the shared schemas, its own tools credential, and the required startup prompt. Verify provider access and bookings. Retire the old environment refresh token and ignored `.oauth-credentials.json` only after successful reconnection; neither is read by the new runtime.
 
-Seeding is optional sample data and only inserts missing records. It does not replace production business settings or attach environment credentials.
+Seeding is optional and runs only in the sandbox. Demo records are drafts until a sample configuration is published through the CLI.
 
 ## Acceptance record
 

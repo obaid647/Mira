@@ -5,10 +5,11 @@ Automated tests use fake Google/Retell providers. Complete this checklist separa
 ## Setup
 
 1. Use Node 24. Configure the operator key, Google OAuth client, encryption keyring, backend callback and PostgreSQL. Apply migrations with `npm run db:deploy`.
-2. Provision businesses A and B through [the operator API](multi-tenancy.md), with different hours, services/prices and receptionist instructions. Give both a matching service name to verify that catalogs stay business-specific.
-3. Issue separate tools and management keys for each business. Assign distinct Retell agents and inbound E.164 numbers in Mira and Retell. Install [the startup prompt](retell-setup.md#standardized-startup-prompt) in each agent.
+2. Provision businesses A and B through [the operator API](multi-tenancy.md), with different hours and services. Share an external service ID between them to verify that catalogues stay tenant-specific.
+3. Issue separate tools and management keys for each business. Assign distinct Retell agents and inbound E.164 numbers in Mira and Retell. Install [the shared startup settings](retell-setup.md#startup-context) in each agent.
 4. Complete [OAuth and calendar selection](google-calendar-setup.md) separately while signed into each Google account. Verify that selecting A's account or calendar for B is rejected.
-5. Run `npm run providers:check -- --business <A>` and repeat for B. This tests FreeBusy and assigned-agent access without creating bookings.
+5. Set `CONFIGURATION_ENVIRONMENT=sandbox` on the isolated staging deploy. [Publish approved test configurations](configuration-import.md) for both tenants.
+6. Run `npm run providers:check -- --business <A>` and repeat for B. This tests FreeBusy and assigned-agent access without creating bookings.
 
 ## Read-only live test
 
@@ -22,9 +23,9 @@ This creates real sample events and database appointments. Both tenants delibera
 
 ## Phone acceptance and failures
 
-- Call both inbound numbers using the same caller number. The first business-specific action must retrieve business information. Verify the correct greeting/details, hours, service prices, instructions and live slots. Book one appointment through each agent and check each event, customer, appointment, call and optional lead belongs to the correct business.
+- Call both inbound numbers using the same caller number. The first business-specific action must retrieve business information. Verify the correct greeting/details, hours, matched services, and effective capabilities. Book on the direct-booking tenant and verify assessment-only types are unavailable for direct booking. Check tenant ownership of events, customers, appointments, calls, and optional leads.
 - Retry a booking tool request without changing its details; verify one event and appointment. Offer the same time simultaneously through independent calendars; both may book. Competing bookings on one calendar must allow only one overlapping appointment.
-- Attempt business A's arguments using B's tool key or agent, and mismatch an agent with the other inbound number. All must fail without returning another business's data. A call cannot change owner even if its webhook receipt already exists.
+- Use B's tools key with A's signed agent and mismatch an agent with the other inbound number. All must fail without returning another business's data. A call cannot change owner even if its webhook receipt already exists.
 - Start a fresh call and call a non-startup tool first. Expect `BUSINESS_CONTEXT_REQUIRED`; after successful startup retrieval, retry successfully. Break startup retrieval and verify the agent retries once, then explains the failure without claiming a booking or saved message.
 - Rotate A's tools key, verify the replacement, revoke the old key and verify old-key rejection. B must remain operational. A tools key must not initiate OAuth; management keys must not execute receptionist tools.
 - Replay a successful callback URL, use an expired link and revoke the initiating management key before callback. Each must fail without replacing the connection.

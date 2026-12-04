@@ -15,7 +15,6 @@ Fill in the local `.env`. Do not commit it or paste secrets into logs/chat. See 
 
 ```powershell
 npm run db:deploy
-npm run db:seed
 npm run dev
 ```
 
@@ -29,6 +28,8 @@ pwsh -File scripts/npm-local.ps1 run dev
 ```
 
 Pass other npm arguments to the same launcher, such as `run typecheck` or `test`. Installing Node 24 normally makes standard `npm` commands sufficient.
+
+For the optional demo draft, set `CONFIGURATION_ENVIRONMENT=sandbox` against a disposable database, run `npm run db:seed`, and publish a test workbook through the [import CLI](docs/configuration-import.md).
 
 ## Verify
 
@@ -47,19 +48,11 @@ npm run providers:check -- --business <business-id>
 
 ## API
 
-Open [Swagger UI](http://localhost:3000/docs) after starting the backend. Authorize a business tools credential for receptionist routes, a management credential for its calendar lifecycle, or the operator credential for provisioning. Replace `YOUR_BUSINESS_ID` in examples. The [OpenAPI JSON](http://localhost:3000/openapi.json) can be imported into API clients. Documentation is public and contains no tenant records or secrets.
+Open `/docs` for Swagger or `/openapi.json` for the shared contract. Retell tool calls require a signed `{name, call, args}` envelope and a tenant tools key. Start by loading the active business configuration. The backend derives tenant identity from signed agent and number routing.
 
-For booking, choose a future date within the configured booking window, check availability, and copy an exact returned slot start into `create-appointment`. Adjust the sample business/service IDs to your configuration. Use a new request ID for each new booking or lead and keep the same ID and payload for retries. **Appointment and lead requests perform real writes**, including Google Calendar events for bookings. Existing database/provider configuration is still required. Authorization stays in memory for the current page; re-enter it after a reload.
+Provision tenants through the [operator API](docs/multi-tenancy.md). Use the [private import CLI](docs/configuration-import.md) to stage, approve, publish, and roll back Excel and Word revisions. See the [API examples](docs/api.md) and [Retell setup](docs/retell-setup.md).
 
-All function endpoints use `POST /api/retell/<function-name-with-hyphens>` and require a business `tools` credential in `x-api-key`. Direct tests send flat JSON; live Retell also requires a signed `{name, call, args}` envelope and matching agent/number routing. Every signed call must successfully load business information before other tools. Lifecycle webhooks require Retell signatures and verified tenant routing.
-
-- `get-business-information`
-- `get-services`
-- `check-availability`
-- `create-appointment`
-- `create-lead`
-
-See [API examples](docs/api.md) and the five JSON parameter schemas in `docs/retell-functions/`. Booking confirmations use the Twilio Node SDK when `SMS_ENABLED=true` and `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER` are configured. Keep your Twilio number in E.164 format. Explicit `sms_consent=true` queues one confirmation; Retell bookings send only after a signed call-end event, while manual API bookings send after saving. The agent should ask permission and explain that a text will be attempted after the call, without claiming delivery. See [notification behavior and failure handling](src/modules/notifications/README.md).
+Booking and lead tools perform real writes. Book with an exact returned slot. The backend assigns the booking request ID, and the agent supplies a stable lead request ID for a lead retry. Booking confirmations require `SMS_ENABLED=true`, the three Twilio settings, and explicit caller consent. Confirmations wait for a signed call-end event. See [notification behavior and failure handling](src/modules/notifications/README.md).
 
 ## Booking and recovery
 
@@ -75,7 +68,7 @@ This command may create a missing event after rechecking availability, or save a
 
 ## Deployment later
 
-Railway: select Node 24, install with `npm ci`, build with `npm run build`, use `npm run db:deploy` as the deployment migration command, and start with `npm start`. Set secrets as environment variables, bind the supplied `PORT`, and use `/ready` for readiness. Seed the demo manually once; do not reseed automatically on every deployment. Use a direct PostgreSQL connection or Supabase **session** pooler, never the transaction pooler for these session locks.
+Railway: select Node 24, install with `npm ci`, build with `npm run build`, use `npm run db:deploy` as the deployment migration command, and start with `npm start`. Set secrets as environment variables, bind the supplied `PORT`, and use `/ready` for readiness. Use the optional demo seed only in a sandbox deployment. Use a direct PostgreSQL connection or Supabase **session** pooler, never the transaction pooler for these session locks.
 
 Apply migrations before starting this version; the SMS dispatcher scans durable pending notifications on startup and every five seconds. Failed or uncertain attempts are not automatically resent. Existing `SMS_ENABLED=true` settings are supported; the default remains false.
 
