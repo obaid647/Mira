@@ -9,7 +9,7 @@ import { bookingSms } from '../src/modules/notifications/booking-sms.js';
 import { SmsDispatcher } from '../src/modules/notifications/notification.service.js';
 import { TwilioSmsSender } from '../src/integrations/twilio/sms.service.js';
 import { createLogger } from '../src/utils/logger.js';
-import { booking, FakeCalendar, MemoryLock, MemoryStore, now, testEnv } from './helpers.js';
+import { booking, callBooking, FakeCalendar, MemoryLock, MemoryStore, now, testEnv } from './helpers.js';
 
 const mock = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('twilio', () => ({ default: vi.fn(function () { return { messages: { create: mock.create } }; }) }));
@@ -27,6 +27,7 @@ function signed(body: object) {
   return { raw, signature: `v=${time},d=${createHmac('sha256', testEnv().RETELL_API_KEY!).update(raw + time).digest('hex')}` };
 }
 const call = { callId: 'call-sms', agentId: 'agent-demo' };
+const callInput = { ...callBooking({ sms_consent: true }), business_id: 'demo-business' };
 
 describe('SMS configuration and adapter', () => {
   it('defaults off and requires all credentials and an E.164 sender only when enabled', () => {
@@ -87,8 +88,7 @@ describe('Booking confirmations', () => {
   });
   it('queues Retell confirmations until a signed end event, and ignores duplicates and late start events', async () => {
     const { service, store, app, sender, dispatcher } = setup();
-    const input = booking({ sms_consent: true });
-    await service.create(input, call); await dispatcher.run(); expect(sender.sendSms).not.toHaveBeenCalled();
+    await service.create(callInput, call); await dispatcher.run(); expect(sender.sendSms).not.toHaveBeenCalled();
     const ended = signed({ event: 'call_ended', call: { call_id: call.callId, agent_id: call.agentId } });
     expect((await request(app).post('/api/webhooks/retell').send(JSON.parse(ended.raw))).status).toBe(401);
     expect(sender.sendSms).not.toHaveBeenCalled();
@@ -97,13 +97,13 @@ describe('Booking confirmations', () => {
       expect((await request(app).post('/api/webhooks/retell').set('x-retell-signature', payload.signature).set('Content-Type', 'application/json').send(payload.raw)).status).toBe(204);
       await dispatcher.run();
     }
-    await service.create(input, call); await dispatcher.run();
+    await service.create(callInput, call); await dispatcher.run();
     expect(sender.sendSms).toHaveBeenCalledTimes(1); expect(store.notifications.size).toBe(1);
   });
   it.each(['call_ended', 'call_analyzed'] as const)('handles %s arriving before the booking is saved', async event => {
     const { service, store, sender, dispatcher } = setup();
     await store.recordWebhook({ event, businessId: 'demo-business', callId: call.callId, rank: event === 'call_ended' ? 2 : 3, status: 'ended' });
-    await service.create(booking({ sms_consent: true }), call); await dispatcher.run();
+    await service.create(callInput, call); await dispatcher.run();
     expect(sender.sendSms).toHaveBeenCalledTimes(1);
   });
   it('does not queue or send after a failed calendar insert', async () => {
@@ -126,15 +126,14 @@ describe('Booking confirmations', () => {
   ])('keeps bookings and webhooks successful when SMS ends in $state', async ({ error, state }) => {
     const { service, store, sender, dispatcher, logger, app } = setup();
     const logs = vi.spyOn(logger, 'warn'); sender.sendSms.mockRejectedValue(error);
-    const input = booking({ sms_consent: true });
-    const result = await service.create(input, call); expect(result.success).toBe(true);
+    const result = await service.create(callInput, call); expect(result.success).toBe(true);
     const payload = signed({ event: 'call_ended', call: { call_id: call.callId, agent_id: call.agentId } });
     expect((await request(app).post('/api/webhooks/retell').set('x-retell-signature', payload.signature).set('Content-Type', 'application/json').send(payload.raw)).status).toBe(204);
-    await dispatcher.run(); await service.create(input, call); await dispatcher.run();
+    await dispatcher.run(); await service.create(callInput, call); await dispatcher.run();
     expect(sender.sendSms).toHaveBeenCalledTimes(1);
     expect([...store.notifications.values()][0]!.state).toBe(state);
     const serialized = JSON.stringify(logs.mock.calls);
-    expect(serialized).not.toContain('PRIVATE'); expect(serialized).not.toContain(input.customer_phone); expect(serialized).not.toContain('private-token');
+    expect(serialized).not.toContain('PRIVATE'); expect(serialized).not.toContain(callInput.customer_phone); expect(serialized).not.toContain('private-token');
   });
   it('never resends when saving the Twilio result fails or a process restarts after a claim', async () => {
     const { service, store, sender, dispatcher, logger } = setup();
