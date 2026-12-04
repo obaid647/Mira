@@ -12,7 +12,7 @@ const stopwords = new Set([
 ]);
 const negations = new Set(['no', 'not', 'never', 'neither', 'nor', 'without', 'except', 'excluding', 'cannot']);
 
-const normalize = (value: string) => value.toLowerCase().normalize('NFKD')
+export const normalizeServiceText = (value: string) => value.toLowerCase().normalize('NFKD')
   .replace(/[\u0300-\u036f]/g, '')
   .replace(/\b([a-z]+)n['’]t\b/g, '$1 not')
   .replace(/[^a-z0-9]+/g, ' ').trim();
@@ -29,12 +29,12 @@ function uniqueSorted(services: readonly Service[]): Service[] {
 
 /** Matches only the supplied business catalog; does not infer synonyms or availability. */
 export function matchServices(query: string, services: readonly Service[]): Service[] {
-  const normalized = normalize(query);
+  const normalized = normalizeServiceText(query);
   const queryTokens = tokens(normalized);
   if (!queryTokens.size) return [];
 
   const catalog = services.map(service => ({ service,
-    entries: [service.name, ...service.aliases, service.description].map(normalize).filter(Boolean),
+    entries: [service.name, ...service.aliases, service.description].map(normalizeServiceText).filter(Boolean),
   }));
   const exact = catalog.filter(({ entries }) => entries.includes(normalized));
   if (exact.length) return uniqueSorted(exact.map(({ service }) => service));
