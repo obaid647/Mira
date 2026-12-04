@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import type { CallContext, WebhookUpdate } from '../../types/domain.js';
 import { AppError } from '../../utils/errors.js';
 import { advisoryKey } from '../appointments/booking-lock.js';
+import { contextRequired } from '../configuration/configuration.policy.js';
 export async function ensureCall(tx: Prisma.TransactionClient, businessId: string, context: CallContext, customerId?: string) {
   const existing = await tx.callLog.findUnique({ where: { retellCallId: context.callId } });
   if (existing && existing.businessId !== businessId) throw new AppError('UNAUTHORIZED', 'Call does not belong to this business.', 401);
@@ -15,8 +16,14 @@ export class CallRepository {
     return this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryKey('call:' + context.callId)}::bigint)`;
       const call = await ensureCall(tx, businessId, context);
-      if (loaded) await tx.callLog.update({ where: { retellCallId: context.callId }, data: { businessInformationRetrievedAt: new Date() } });
-      return loaded || call.businessInformationRetrievedAt !== null;
+      if (loaded) {
+        const business = await tx.business.findUnique({ where: { id: businessId }, select: { activeConfigurationId: true } });
+        if (business?.activeConfigurationId !== context.configurationVersionId) throw contextRequired();
+        await tx.callLog.update({ where: { retellCallId: context.callId }, data: {
+          businessInformationRetrievedAt: new Date(), configurationVersionId: context.configurationVersionId,
+        } });
+      }
+      return loaded || (call.businessInformationRetrievedAt !== null && call.configurationVersionId === context.configurationVersionId);
     });
   }
   async record(u: WebhookUpdate) {

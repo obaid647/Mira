@@ -4,6 +4,7 @@ import type { Calendar } from '../../integrations/google-calendar/calendar.types
 import { calendarUnavailable, invalid, slotUnavailable } from '../../utils/errors.js';
 import { requireBusiness } from '../businesses/business.service.js';
 import { requireService } from '../services/service.service.js';
+import { requireCurrentConfiguration } from '../configuration/configuration.policy.js';
 
 export const overlaps = (a: Interval, b: Interval) => a.start < b.end && b.start < a.end;
 export function reserved(b: Business, slot: Interval): Interval {
@@ -30,6 +31,7 @@ export function openingWindows(b: Business, date: string, now: Date): Interval[]
 }
 export function validateSlot(b: Business, s: Service, start: Date, now: Date): Interval {
   if (!Number.isFinite(start.getTime())) throw invalid('Please provide a valid appointment time.');
+  if (s.durationMinutes === null) throw slotUnavailable();
   const local = DateTime.fromJSDate(start, { zone: b.timezone });
   const windows = openingWindows(b, local.toISODate()!, now);
   const slot = { start, end: new Date(start.getTime() + s.durationMinutes * 60000) };
@@ -47,8 +49,11 @@ export async function occupied(store: Store, calendar: Calendar, b: Business, ra
 }
 export class AvailabilityService {
   constructor(private store: Store, private calendar: Calendar, private now: () => Date) {}
-  async check(input: { business_id: string; service_id: string; date: string; period: 'morning' | 'afternoon' | 'evening' | 'any' }) {
-    const b = await requireBusiness(this.store, input.business_id), s = await requireService(this.store, b.id, input.service_id);
+  async check(input: { business_id: string; service_id: string; date: string; period: 'morning' | 'afternoon' | 'evening' | 'any' }, versionId?: string) {
+    const business = await requireBusiness(this.store, input.business_id);
+    requireCurrentConfiguration(business, versionId);
+    const s = await requireService(this.store, business.id, input.service_id, versionId);
+    const b = { ...business, ...s.bookingPolicy };
     const now = this.now();
     const windows = openingWindows(b, input.date, now);
     const day = localDay(b, input.date, now);

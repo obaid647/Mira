@@ -1,12 +1,13 @@
 import { DateTime } from 'luxon';
-import type { Appointment, Attempt, BookingInput, BookingLock, Business, CallBookingInput, CallContext, Service, Store } from '../../types/domain.js';
+import type { Appointment, Attempt, BookingInput, BookingLock, Business, CallBookingInput, CallContext, Store } from '../../types/domain.js';
 import type { Calendar, CalendarEvent } from '../../integrations/google-calendar/calendar.types.js';
 import { CalendarWriteError } from '../../integrations/google-calendar/calendar.errors.js';
 import { AppError, calendarUnavailable, slotUnavailable } from '../../utils/errors.js';
 import { eventId, fingerprint, retellBookingPrefix } from '../../utils/identity.js';
-import { bookingSchema, retellBookingSchema } from './appointment.schema.js';
+import { bookingSchema, callBookingSchema } from './appointment.schema.js';
 import { requireBusiness } from '../businesses/business.service.js';
-import { requireService } from '../services/service.service.js';
+import { requireService, type BookableService } from '../services/service.service.js';
+import { requireCurrentConfiguration } from '../configuration/configuration.policy.js';
 import { occupied, overlaps, reserved, validateSlot } from './availability.service.js';
 import type { BookingNotifications } from '../notifications/notification.service.js';
 
@@ -30,7 +31,7 @@ export class AppointmentService {
     if (a.state !== 'CONFIRMED' && (a.calendarId !== b.calendarId || a.googleSubject !== b.googleSubject)) throw recoveryError();
   }
   private async callInput(input: CallBookingInput, b: Business, context: CallContext): Promise<BookingInput> {
-    // Called only while holding the calendar lock. The existing journal is the durable counter.
+    // Called under the business lock. The existing journal is the durable counter.
     const attempts = await this.store.callBookingAttempts(b.id, context.callId);
     for (const a of attempts) {
       // Reuse historical attempts too: a delayed retry must not become a new booking.
@@ -62,17 +63,29 @@ export class AppointmentService {
   }
   private async createForBusiness(input: BookingInput | CallBookingInput, context: CallContext | undefined, calendarLock: <R>(calendarId: string, fn: (assertHeld: () => void) => Promise<R>) => Promise<R>) {
     if (context) {
-      const parsed = retellBookingSchema.parse(input);
+      const parsed = callBookingSchema.parse(input);
       const normalized = { ...parsed, appointment_start: new Date(parsed.appointment_start).toISOString() };
       const b = await requireBusiness(this.store, normalized.business_id);
-      if (!b.calendarId) throw calendarUnavailable();
+      requireCurrentConfiguration(b, context.configurationVersionId);
+      if (!b.calendarId) {
+        const assigned = await this.callInput(normalized, b, context);
+        const existing = await this.store.attempt(assigned.booking_request_id, b.id);
+        if (existing?.state === 'CONFIRMED') {
+          this.verifyAttempt(existing, b, fingerprint(assigned), context);
+          const appointment = await this.store.appointment(existing.bookingRequestId, b.id);
+          if (!appointment) throw recoveryError();
+          return this.confirmation(appointment, b);
+        }
+        await requireService(this.store, b.id, normalized.service_id, context.configurationVersionId);
+        throw calendarUnavailable();
+      }
       return calendarLock(b.calendarId, async assertHeld => {
         const assigned = await this.callInput(normalized, b, context);
         assertHeld();
         return this.createLocked(assigned, b, context, assertHeld);
       });
     }
-    // Flat requests carry tenant-scoped credentials; their stable IDs belong to that business.
+    // Internal booking callers supply their own tenant-scoped request IDs.
     const parsed = bookingSchema.parse(input);
     const normalized = { ...parsed, appointment_start: new Date(parsed.appointment_start).toISOString() };
     const fp = fingerprint(normalized);
@@ -101,19 +114,20 @@ export class AppointmentService {
       }
       if (a.state === 'FAILED') throw new AppError(a.failureCode ?? 'BOOKING_FAILED', 'That booking attempt failed. Please select a time and start a new attempt.', a.failureCode === 'SLOT_UNAVAILABLE' ? 409 : 503);
     }
-    const s = await requireService(this.store, b.id, input.service_id);
+    const s = await requireService(this.store, b.id, input.service_id, context?.configurationVersionId);
+    const scheduling = { ...b, ...s.bookingPolicy };
     if (!a) {
-      const slot = validateSlot(b, s, new Date(input.appointment_start), this.now());
-      const padded = reserved(b, slot);
+      const slot = validateSlot(scheduling, s, new Date(input.appointment_start), this.now());
+      const padded = reserved(scheduling, slot);
       assertHeld();
       a = await this.store.prepare({ bookingRequestId: input.booking_request_id, businessId: b.id, serviceId: s.id,
         calendarId: b.calendarId!, googleSubject: b.googleSubject, eventId: eventId(b.id, input.booking_request_id), fingerprint: fp, snapshot: input,
         startTime: slot.start, endTime: slot.end, reservedStart: padded.start, reservedEnd: padded.end, retellCallId: context?.callId ?? null }, context);
     }
-    const appointment = await this.execute(b, s, a, assertHeld);
+    const appointment = await this.execute(scheduling, s, a, assertHeld);
     return this.confirmation(appointment, b);
   }
-  private async execute(b: Business, s: Service, a: Attempt, assertHeld: () => void): Promise<Appointment> {
+  private async execute(b: Business, s: BookableService, a: Attempt, assertHeld: () => void): Promise<Appointment> {
     // INSERTING survives a process crash or lost insert response. Resolve its event first.
     if (a.state === 'INSERTING') {
       let found: CalendarEvent | null;
@@ -170,7 +184,7 @@ export class AppointmentService {
           if (found) { this.verifyEvent(found, current); await this.store.confirm(current, this.notifications?.enabled); return; }
         }
         const service = await requireService(this.store, b.id, current.serviceId);
-        await this.execute(b, service, current, assertHeld);
+        await this.execute({ ...b, ...service.bookingPolicy }, service, current, assertHeld);
       });
     });
     this.wakeNotifications();
