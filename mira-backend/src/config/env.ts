@@ -9,6 +9,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   OPERATOR_API_KEY: z.string().min(32),
+  CONFIGURATION_ENVIRONMENT: z.enum(['live', 'sandbox']).default('live'),
   CORS_ORIGINS: z.string().default('').transform(v => v.split(',').map(s => s.trim()).filter(Boolean)),
   DATABASE_URL: pgUrl,
   DIRECT_URL: pgUrl.optional(),

@@ -1,0 +1,33 @@
+import type { BookingPolicy, Business, Service } from '../../types/domain.js';
+import { AppError } from '../../utils/errors.js';
+import type { ImportedConfiguration, ImportedService } from './workbook.js';
+
+export type ProfileDetails = ImportedService & { booking?: BookingPolicy & { durationMinutes: number } };
+
+export function serviceProfile(config: ImportedConfiguration, service: ImportedService): ProfileDetails {
+  if (!config.business.direct_booking_enabled || !service.offered || config.business.verification_required || config.business.service_area_check_enabled) return service;
+  const direct = config.appointmentTypes.filter(type => service.appointment_type_ids.includes(type.appointment_type_id)
+    && type.purpose === 'direct' && type.ai_bookable && !type.staff_review_required);
+  const appointment = direct[0];
+  if (direct.length !== 1 || appointment?.location !== 'on_site') return service;
+  return { ...service, booking: {
+    durationMinutes: appointment.duration_minutes,
+    minimumNoticeMinutes: Math.max(config.business.booking_notice_minutes, appointment.lead_time_minutes),
+    bufferBeforeMinutes: appointment.buffer_before_minutes,
+    bufferAfterMinutes: appointment.buffer_after_minutes,
+  } };
+}
+
+export function profileService(businessId: string, id: string, profile: ProfileDetails): Service {
+  return { id, businessId, name: profile.service_name, description: profile.description, aliases: profile.aliases,
+    active: profile.offered, emergencyEligible: profile.emergency_eligible, durationMinutes: profile.booking?.durationMinutes ?? null,
+    bookingPolicy: profile.booking };
+}
+
+export function requireCurrentConfiguration(business: Business, versionId: string | undefined) {
+  if (versionId && business.publication?.versionId !== versionId) throw contextRequired();
+}
+
+export function contextRequired() {
+  return new AppError('BUSINESS_CONTEXT_REQUIRED', 'Retrieve current business information before continuing.', 409);
+}
