@@ -7,14 +7,16 @@ import { PostgresBookingLock } from '../src/modules/appointments/booking-lock.js
 import { ConfigurationService } from '../src/modules/configuration/configuration.service.js';
 import { readOfficeFile } from '../src/modules/configuration/office.js';
 import { exportAnswers } from '../src/modules/knowledge/document.js';
+import { KnowledgeRepository } from '../src/modules/knowledge/knowledge.repository.js';
 import { AppError } from '../src/utils/errors.js';
 
-const commandNames = ['stage', 'preview', 'approve', 'publish', 'rollback', 'search-knowledge', 'export-knowledge'] as const;
+const commandNames = ['stage', 'preview', 'approve', 'publish', 'rollback', 'search-knowledge', 'export-knowledge', 'list-knowledge-gaps'] as const;
 const options = {
   business: { type: 'string' }, workbook: { type: 'string' }, knowledge: { type: 'string' }, fixture: { type: 'boolean' },
   batch: { type: 'string' }, version: { type: 'string' }, approver: { type: 'string' }, evidence: { type: 'string' },
   hash: { type: 'string', multiple: true }, 'expected-active': { type: 'string' }, query: { type: 'string' },
   service: { type: 'string' }, output: { type: 'string' },
+  limit: { type: 'string' },
 } as const;
 const required = (value: unknown, field: string, max = 500) => {
   const parsed = z.string().trim().min(1).max(max).safeParse(value);
@@ -71,6 +73,15 @@ try {
       case 'search-knowledge':
         result = await service.search(businessId, required(args.query, '--query'), args.service);
         break;
+      case 'list-knowledge-gaps': {
+        const limit = z.coerce.number().int().min(1).max(200).safeParse(args.limit ?? '50');
+        if (!limit.success) throw new AppError('INVALID_ARGUMENT', 'Provide a limit between 1 and 200.', 400);
+        if (!await db.prisma.business.findUnique({ where: { id: businessId }, select: { id: true } })) {
+          throw new AppError('BUSINESS_NOT_FOUND', 'Business not found.', 404);
+        }
+        result = { gaps: await new KnowledgeRepository(db.prisma).listGaps(businessId, limit.data) };
+        break;
+      }
       case 'export-knowledge': {
         const output = required(args.output, '--output', 4096);
         if (!/\.docx$/i.test(output)) throw new AppError('INVALID_ARGUMENT', 'Use a .docx output path.', 400);

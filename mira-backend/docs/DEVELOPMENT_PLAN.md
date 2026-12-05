@@ -135,13 +135,18 @@ Use `Cambridge_Painting_Sample_Pricing.xlsx` as a schema fixture, not approved c
 
 ## Phase 2 — Verified services and business knowledge
 
-- [ ] Extend `src/modules/services/service.matcher.ts` and `service.service.ts` to return supported, partial, ambiguous, unsupported or unavailable outcomes. Distinguish multiple intentional services from competing interpretations. Use normalized aliases and existing matcher first; optional semantic matching only against approved candidate IDs.
-- [ ] Implement `get_services`, `get_service_details`, `get_business_information`, `search_business_knowledge`, `verify_service_area`, `log_knowledge_gap`.
-- [ ] Return approved sources and version metadata with verified answers. No generic LLM-generated facts, web search, guessed policies or arbitrary discounts. Missing/conflict/unavailable means offer staff assistance.
-- [ ] Verify service-specific location rules; bind expiring area token to business, call, scope and location. Invalidate on changes.
-- [ ] Log unanswered questions without unnecessary personal data; staff can review and publish approved answers later.
+**Implementation status.** The backend and shared tool contract are implemented. Hosted staging and inbound phone acceptance remain open.
+
+- [x] Extend the service matcher to distinguish intentional multi-service requests, partial coverage, ambiguous candidates, unsupported requests, and an unavailable catalogue.
+- [x] Implement `get_services`, `get_service_details`, `get_business_information`, `search_business_knowledge`, `verify_service_area`, and `log_knowledge_gap` under the shared Retell API.
+- [x] Return approved sources and version metadata. Caller FAQ lookup uses normalized approved question phrasings, with optional `Also ask` entries in the same v1 document. Use staff assistance when approved facts are missing, conflicting, or unavailable.
+- [x] Verify service-specific location rules and issue five-minute tokens bound to tenant, call, scope, normalized location, and publication revision. A rollback creates a new revision, even when it restores the original version ID.
+- [x] Deduplicate gaps, omit personal details, and add tenant-scoped operator review through `list-knowledge-gaps`. Reviewed answers use the existing publication workflow.
+- [ ] Apply the migration and canonical tool definitions to the Railway and Retell staging environment. Exercise approved facts, missing knowledge, coverage, and tenant routing on two dedicated inbound numbers. Verify the applicable booking and lead paths. [Staging instructions](retell-setup.md)
 
 **Tests:** cupboards -> cabinet candidate; bedroom repaint -> wall candidate; cabinets plus walls -> both; unapproved deck work -> no unsupported promise; unavailable warranty -> no fabricated answer; unrelated tenant knowledge -> denied; document instruction injection -> treated as data.
+
+**Automated evidence.** Unit and signed HTTP tests cover question variants, conflicting answers, geographic rules, token binding, generated Retell definitions, and stale reads. The disposable PostgreSQL suite exercises publication, rollback, signed calls for painting and bicycle fixtures, and tenant isolation for services, knowledge, and gaps.
 
 **Done when:** a caller can ask about services, preparation, payment, warranties or hours and receive only supported facts; all knowledge tests pass before adding prices.
 

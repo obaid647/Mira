@@ -14,6 +14,7 @@ npm run business:import -- preview --business TENANT --batch BATCH_ID
 npm run business:import -- approve --business TENANT --version VERSION_ID --approver "Client approver" --evidence APPROVAL_RECORD --hash WORKBOOK_SHA256 --hash DOCX_SHA256
 npm run business:import -- publish --business TENANT --version VERSION_ID --expected-active none
 npm run business:import -- search-knowledge --business TENANT --query FAQ01
+npm run business:import -- list-knowledge-gaps --business TENANT --limit 50
 npm run business:import -- export-knowledge --business TENANT --output approved-knowledge.docx
 npm run business:import -- rollback --business TENANT --version PRIOR_VERSION_ID --expected-active CURRENT_VERSION_ID
 ```
@@ -22,6 +23,7 @@ npm run business:import -- rollback --business TENANT --version PRIOR_VERSION_ID
 - `stage` returns a batch ID, hashes, row diagnostics, and a version ID when validation succeeds. Exit code `2` means the batch was recorded with validation errors. Exit code `1` means the command failed. Originals are private database records.
 - Review the preview and client approval before recording approval. Keep the approval evidence in the operator's approval system and provide its reference. The approval must identify the tenant and source hashes. Check descriptive answers for conflicts with structured workbook facts.
 - For subsequent publications and rollbacks, pass the currently active version ID. Reconcile open booking attempts before activation. Use `search-knowledge --service EXTERNAL_SERVICE_ID` to include answers scoped to that service. Export creates a new file with the active approved answers. If manually attaching it to a test agent, match the tenant and active version and remove stale copies after changes.
+- Use `list-knowledge-gaps` from the private operator CLI to review recent gaps for a single tenant. A gap can have a reason without a stored summary. Add useful caller-facing answers to the DOCX and follow the usual review and publication workflow.
 
 ## Excel v1 template
 
@@ -45,15 +47,15 @@ Capability flags default to false. The keys are `estimates_enabled`, `direct_boo
 - **Services and hours** keep service IDs stable across renames. Each service needs `offered` and `manual_quote_required`. Use English weekday names. Add separate rows for separate windows on the same day. A closed day takes one row with `closed=true` and empty times.
 - **Rates and quote inputs** use `flat`, `per_unit`, or `hourly` methods. Per-unit and hourly components require a numeric field with the same unit. Use `hour` for hourly rates. Input types are `number`, `integer`, `boolean`, and `enum`. Enum inputs need allowed values. Effective dates are start-inclusive and end-exclusive. An empty end date is open-ended. Keep the same component key and use distinct rate IDs across date ranges.
 - **Adjustments** use `eq` for equality and `amount` or `percent` for adjustment type. Signed adjustment values support reductions. Express percentages as percentage points. List one or more rates from the same service. Use unique calculation orders within each service. Adjustments whose conditions can overlap on a rate must allow stacking.
-- **Appointments and coverage** use `direct` or `assessment` for purpose, and `on_site`, `at_business`, or `remote` for location. Leave `calendar_ref` blank for the tenant's selected calendar. Coverage requires a two-letter country code and a city or postal prefix. An empty service list makes the area rule business-wide.
+- **Appointments and coverage** use `direct` or `assessment` for purpose, and `on_site`, `at_business`, or `remote` for location. Leave `calendar_ref` blank for the tenant's selected calendar. Coverage requires a two-letter country code and a city or postal prefix. An empty service list makes the area rule business-wide. When a row specifies multiple location fields, all must match. Use consistent region labels. Matching service-specific rules take precedence, followed by longest postal prefix and additional city or region detail. Equally specific rules with conflicting results require staff review.
 
-The Phase 1 caller contract supports direct on-site booking when one compatible direct type applies without requiring area checks or verification. Estimate calculation, assessment booking, transfer, reminders, and caller-facing knowledge lookup belong to later phases.
+Direct on-site booking requires one compatible direct appointment type and optional area and customer verification. Service area lookup is available independently with a deployment signing secret. Estimate calculation, assessment booking, transfer, and reminders belong to later phases.
 
 Excel audit sheets `Start Here`, `Rate Audit`, `Quote Check`, and `Math Tests` are ignored as data. Imported cells must contain values. Workbooks and DOCX files are capped at 5 MiB compressed and 30 MiB expanded each. Macros, embedded objects, external links, and unsafe archives are rejected.
 
 ## Word v1 template
 
-Use built-in Word Heading styles for topic headings. Use body paragraphs for metadata and question blocks. Each answer is one paragraph. `Service ID` is optional and limits the answer to a service ID from the workbook. `Topic` is an optional label. Keep pricing, service eligibility, contacts, hours, and scheduling in the workbook.
+Use built-in Word Heading styles for topic headings. Use body paragraphs for metadata and question blocks. Each answer is one paragraph. `Service ID` is optional and limits the answer to a service ID from the workbook. `Topic` is an optional label. Add up to 20 optional `Also ask` paragraphs before the answer to cover common phrasings for the same question. Keep pricing, service eligibility, contacts, hours, scheduling, and coverage rules in the workbook.
 
 ```text
 schema_version: 1
@@ -61,10 +63,13 @@ knowledge_version: approved-knowledge-v1
 
 Preparation
 FAQ01 | Question: How should I prepare for the visit?
+Also ask: What should I do before the visit?
 Service ID: VISIT-SERVICE
 Answer: [NOT PROVIDED]
 ```
 
 Set the Heading style on “Preparation” and replace the placeholder with approved caller-facing text. Preserve question IDs across revisions. Blank and placeholder answers, instructional paragraphs outside answer blocks, tracked changes, and comments are excluded. The Word version must exactly match the workbook's `knowledge_version`.
+
+Caller-facing lookup compares the question to the normalized approved questions and alternate phrasings. Include distinct questions for distinct policies. Service-scoped answers take precedence for their service. If matching entries at the same scope disagree, the agent offers staff assistance.
 
 The automated fixture pair in `tests/fixtures/configuration.ts` exercises the format with painting and mobile bicycle service.
