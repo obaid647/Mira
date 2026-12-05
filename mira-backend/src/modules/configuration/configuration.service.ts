@@ -86,7 +86,7 @@ export class ConfigurationService {
       include: {
         sources: { select: sourceSummary, orderBy: { kind: 'asc' } },
         versions: { include: { profiles: { select: { sourceRow: true, details: true }, orderBy: { sourceRow: 'asc' } },
-          entries: { select: { questionId: true, question: true, answer: true, paragraph: true, section: true, profile: { select: { service: { select: { externalId: true } } } } }, orderBy: { questionId: 'asc' } } } },
+          entries: { select: { questionId: true, question: true, questionAliases: true, answer: true, paragraph: true, section: true, profile: { select: { service: { select: { externalId: true } } } } }, orderBy: { questionId: 'asc' } } } },
       },
     });
     if (!batch) throw notFound();
@@ -179,7 +179,8 @@ export class ConfigurationService {
       const wholeAreaRules = config.areas.every(row => row.supported && row.city && row.service_ids.length === 0 && !row.postal_prefix);
       const serviceArea = wholeAreaRules ? [...new Set(config.areas.map(row => [row.city, row.region, row.country].filter(Boolean).join(', ')))] : [];
       await tx.business.update({ where: { id: businessId }, data: {
-        activeConfigurationId: versionId, name: settings.business_name, phoneNumber: settings.public_phone ?? '', address: settings.public_address ?? '',
+        activeConfigurationId: versionId, publicationRevision: { increment: 1 },
+        name: settings.business_name, phoneNumber: settings.public_phone ?? '', address: settings.public_address ?? '',
         timezone: settings.timezone, operatingHours: json(config.operatingHours), policies: {},
         serviceArea,
         minimumNoticeMinutes: settings.booking_notice_minutes, bookingHorizonDays: settings.booking_search_horizon_days,
@@ -199,7 +200,7 @@ export class ConfigurationService {
       select: { isSampleData: true, activeConfiguration: { select: {
         ...versionSummary, batch: { select: { classification: true } },
         entries: { orderBy: { questionId: 'asc' }, select: {
-          questionId: true, question: true, answer: true, section: true, paragraph: true, serviceId: true,
+          questionId: true, question: true, questionAliases: true, answer: true, section: true, paragraph: true, serviceId: true,
           profile: { select: { service: { select: { externalId: true } } } },
         } },
       } } },
@@ -215,7 +216,7 @@ export class ConfigurationService {
     const terms = query.normalize('NFKC').toLowerCase().trim().split(/\s+/);
     return { versionId: version.id, entries: version.entries.filter(entry => {
       if (entry.serviceId && (!externalServiceId || entry.profile?.service.externalId !== externalServiceId)) return false;
-      const text = (entry.question + ' ' + entry.answer).normalize('NFKC').toLowerCase();
+      const text = [entry.question, ...entry.questionAliases, entry.answer].join(' ').normalize('NFKC').toLowerCase();
       return entry.questionId.toLowerCase() === terms.join(' ') || terms.every(term => text.includes(term));
     }) };
   }

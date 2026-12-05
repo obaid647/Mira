@@ -6,6 +6,7 @@ import type { ImportDiagnostic } from '../configuration/workbook.js';
 export interface ImportedAnswer {
   questionId: string;
   question: string;
+  questionAliases: string[];
   answer: string;
   section: string;
   paragraph: number;
@@ -14,7 +15,8 @@ export interface ImportedAnswer {
 
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const unknown = /\[NOT PROVIDED\]/i;
-const structuredTopics = new Set(['pricing', 'rates', 'service eligibility', 'hours', 'contacts', 'scheduling', 'service areas']);
+const structuredTopics = new Set(['pricing', 'rates', 'service eligibility', 'hours', 'business hours', 'operating hours',
+  'contacts', 'public contact', 'scheduling', 'appointment types', 'booking rules', 'service area', 'service areas', 'coverage']);
 const nonBodyElements = new Set(['commentRangeStart', 'commentRangeEnd', 'commentReference', 'del', 'ins', 'moveFrom', 'moveTo', 'drawing', 'object', 'fldSimple', 'instrText', 'pPr', 'rPr']);
 
 function visibleText(el: XmlElement): string {
@@ -67,12 +69,20 @@ export function readKnowledge(archive: Map<string, Buffer>, expectedVersion: str
         continue;
       }
       ids.add(questionId!);
-      pending = { questionId: questionId!, question: value!, section, paragraph: row };
+      pending = { questionId: questionId!, question: value!, questionAliases: [], section, paragraph: row };
       continue;
     }
     const answer = /^Answer\s*:\s*(.*)$/is.exec(text);
     if (!pending) {
       if (answer) issue(row, 'Answer has no question.');
+      continue;
+    }
+    const alias = /^Also ask\s*:\s*(.*)$/i.exec(text);
+    if (alias) {
+      const value = alias[1]!.trim();
+      if (!value || unknown.test(value) || value.length > 1000 || pending.questionAliases.length >= 20) {
+        issue(row, 'Provide up to 20 alternate questions, each between 1 and 1000 characters.');
+      } else if (value !== pending.question && !pending.questionAliases.includes(value)) pending.questionAliases.push(value);
       continue;
     }
     const scope = /^Service ID\s*:\s*(.+)$/i.exec(text);

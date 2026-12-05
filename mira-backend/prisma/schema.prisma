@@ -50,6 +50,7 @@ model Business {
   receptionistInstructions String @default("")
   isSampleData         Boolean  @default(false)
   activeConfigurationId String?
+  publicationRevision   Int @default(0)
   activeConfiguration ConfigurationVersion? @relation("ActiveConfiguration", fields: [activeConfigurationId, id], references: [id, businessId], onDelete: Restrict, onUpdate: Restrict)
   configurationVersions ConfigurationVersion[] @relation("BusinessVersions")
   configurationImports ImportBatch[]
@@ -249,6 +250,7 @@ model CallLog {
   lifecycleRank Int @default(0)
   businessInformationRetrievedAt DateTime? @db.Timestamptz(3)
   configurationVersionId String?
+  publicationRevision Int?
   configurationVersion ConfigurationVersion? @relation(fields: [configurationVersionId, businessId], references: [id, businessId], onDelete: Restrict, onUpdate: Restrict)
   startedAt     DateTime? @db.Timestamptz(3)
   endedAt       DateTime? @db.Timestamptz(3)
@@ -343,6 +345,7 @@ model ConfigurationVersion {
   batch            ImportBatch @relation(fields: [batchId, businessId], references: [id, businessId], onDelete: Restrict)
   profiles         ServiceProfile[]
   entries          KnowledgeEntry[]
+  gaps             KnowledgeGap[]
   calls            CallLog[]
   activations      ConfigurationActivation[] @relation("ActivatedVersion")
   previousIn       ConfigurationActivation[] @relation("PreviousVersion")
@@ -360,6 +363,7 @@ model ServiceProfile {
   version     ConfigurationVersion @relation(fields: [versionId, businessId], references: [id, businessId], onDelete: Restrict)
   service     Service @relation(fields: [serviceId, businessId], references: [id, businessId], onDelete: Restrict)
   knowledge   KnowledgeEntry[]
+  gaps        KnowledgeGap[]
   @@id([versionId, businessId, serviceId])
   @@index([serviceId, businessId])
 }
@@ -372,10 +376,33 @@ model KnowledgeEntry {
   section     String
   paragraph   Int
   question    String
+  questionAliases String[] @default([])
   answer      String
   version     ConfigurationVersion @relation(fields: [versionId, businessId], references: [id, businessId], onDelete: Restrict)
   profile     ServiceProfile? @relation(fields: [versionId, businessId, serviceId], references: [versionId, businessId, serviceId], onDelete: Restrict)
   @@id([versionId, businessId, questionId])
+}
+
+enum KnowledgeGapReason {
+  MISSING
+  CONFLICT
+  UNAVAILABLE
+  UNSUPPORTED
+}
+
+model KnowledgeGap {
+  id              String @id @default(uuid())
+  businessId      String
+  versionId       String
+  serviceId       String?
+  reason          KnowledgeGapReason
+  questionSummary String?
+  fingerprint     String
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  version         ConfigurationVersion @relation(fields: [versionId, businessId], references: [id, businessId], onDelete: Restrict)
+  profile         ServiceProfile? @relation(fields: [versionId, businessId, serviceId], references: [versionId, businessId, serviceId], onDelete: Restrict)
+  @@unique([businessId, fingerprint])
+  @@index([businessId, createdAt])
 }
 
 model ConfigurationActivation {
