@@ -1,43 +1,80 @@
 import { Router } from 'express';
 import type { Env } from '../../config/env.js';
-import type { BookingLock, Store } from '../../types/domain.js';
+import type { BookingLock, Business, Store } from '../../types/domain.js';
 import type { AvailabilityService } from '../../modules/appointments/availability.service.js';
 import type { AppointmentService } from '../../modules/appointments/appointment.service.js';
 import { authenticate } from '../../middleware/auth.js';
 import { adaptFunction } from './retell.adapter.js';
-import { businessInformation } from '../../modules/businesses/business.service.js';
-import { verifyService } from '../../modules/services/service.service.js';
+import { businessFact, businessInformation } from '../../modules/businesses/business.service.js';
+import { serviceDetails, verifyService } from '../../modules/services/service.service.js';
+import { logKnowledgeGap, searchBusinessKnowledge } from '../../modules/knowledge/knowledge.service.js';
+import { verifyServiceArea } from '../../modules/service-area/service-area.service.js';
+import { contextRequired, requirePublication } from '../../modules/configuration/configuration.policy.js';
 import { createLead } from '../../modules/leads/lead.service.js';
-import { retellArguments } from './retell.schemas.js';
 
 export function retellRoutes(env: Env, store: Store, availability: AvailabilityService, appointments: AppointmentService, lock: BookingLock, now: () => Date) {
   const router = Router();
   router.use(authenticate(env, store));
+  router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  const assertCurrent = async (business: Business) => {
+    const { versionId, revision } = requirePublication(business);
+    if (!await store.publicationIsCurrent(business.id, versionId, revision)) throw contextRequired();
+  };
   router.post('/get-business-information', async (req, res) => {
     const { args, context, business } = await adaptFunction(req, 'get_business_information', env, store);
-    retellArguments.get_business_information.parse(args);
-    const information = await businessInformation(store, business, now);
-    await store.callContext(business.id, context, true);
+    const { fact } = args;
+    const information = fact ? businessFact(business, fact) : await businessInformation(store, business, now, env.AREA_TOKEN_SECRET);
+    if (!fact) await store.callContext(business.id, context, true);
+    await assertCurrent(business);
     res.json(information);
   });
   router.post('/get-services', async (req, res) => {
     const { args, business } = await adaptFunction(req, 'get_services', env, store);
-    res.json(await verifyService(store, business, retellArguments.get_services.parse(args).service_query));
+    const result = await verifyService(store, business, args.service_query);
+    await assertCurrent(business);
+    res.json(result);
+  });
+  router.post('/get-service-details', async (req, res) => {
+    const { args, business } = await adaptFunction(req, 'get_service_details', env, store);
+    const result = await serviceDetails(store, business, args.service_ids, args.field);
+    await assertCurrent(business);
+    res.json(result);
+  });
+  router.post('/search-business-knowledge', async (req, res) => {
+    const { args, business } = await adaptFunction(req, 'search_business_knowledge', env, store);
+    const result = await searchBusinessKnowledge(store, business, args.question, args.service_ids ?? []);
+    await assertCurrent(business);
+    res.json(result);
+  });
+  router.post('/verify-service-area', async (req, res) => {
+    const { args, context, business } = await adaptFunction(req, 'verify_service_area', env, store);
+    const { service_ids, ...location } = args;
+    const result = await verifyServiceArea(store, business, context, service_ids, location, env.AREA_TOKEN_SECRET, now());
+    await assertCurrent(business);
+    res.json(result);
+  });
+  router.post('/log-knowledge-gap', async (req, res) => {
+    const { args, context, business } = await adaptFunction(req, 'log_knowledge_gap', env, store);
+    const result = await lock.withBusinessLock(business.id, async assertHeld => {
+      await assertCurrent(business);
+      assertHeld();
+      return logKnowledgeGap(store, business, context, args);
+    });
+    res.json(result);
   });
   router.post('/check-availability', async (req, res) => {
     const { args, context, business } = await adaptFunction(req, 'check_availability', env, store);
-    res.json(await availability.check({ ...retellArguments.check_availability.parse(args), business_id: business.id }, context.configurationVersionId));
+    res.json(await availability.check({ ...args, business_id: business.id }, context.configurationVersionId, context.publicationRevision));
   });
   router.post('/create-appointment', async (req, res) => {
     const { args, context, business } = await adaptFunction(req, 'create_appointment', env, store);
-    res.json(await appointments.create({ ...retellArguments.create_appointment.parse(args), business_id: business.id }, context));
+    res.json(await appointments.create({ ...args, business_id: business.id }, context));
   });
   router.post('/create-lead', async (req, res) => {
     const { args, context, business } = await adaptFunction(req, 'create_lead', env, store);
-    const input = retellArguments.create_lead.parse(args);
     const result = await lock.withBusinessLock(business.id, async assertHeld => {
       assertHeld();
-      return createLead(store, { ...input, business_id: business.id }, context);
+      return createLead(store, { ...args, business_id: business.id }, context);
     });
     res.json(result);
   });

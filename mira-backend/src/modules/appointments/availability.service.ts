@@ -49,9 +49,9 @@ export async function occupied(store: Store, calendar: Calendar, b: Business, ra
 }
 export class AvailabilityService {
   constructor(private store: Store, private calendar: Calendar, private now: () => Date) {}
-  async check(input: { business_id: string; service_id: string; date: string; period: 'morning' | 'afternoon' | 'evening' | 'any' }, versionId?: string) {
+  async check(input: { business_id: string; service_id: string; date: string; period: 'morning' | 'afternoon' | 'evening' | 'any' }, versionId?: string, revision?: number) {
     const business = await requireBusiness(this.store, input.business_id);
-    requireCurrentConfiguration(business, versionId);
+    requireCurrentConfiguration(business, versionId, revision);
     const s = await requireService(this.store, business.id, input.service_id, versionId);
     const b = { ...business, ...s.bookingPolicy };
     const now = this.now();

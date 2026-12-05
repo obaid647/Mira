@@ -25,6 +25,7 @@ const envSchema = configurationEnvSchema.safeExtend({
   CORS_ORIGINS: z.string().default('').transform(v => v.split(',').map(s => s.trim()).filter(Boolean)),
   DIRECT_URL: pgUrl.optional(),
   RETELL_API_KEY: optionalSecret,
+  AREA_TOKEN_SECRET: optionalSecret.pipe(z.string().min(32).optional()),
   GOOGLE_CLIENT_ID: optionalSecret,
   GOOGLE_CLIENT_SECRET: optionalSecret,
   GOOGLE_TOKEN_ENCRYPTION_KEYS: optionalSecret,

@@ -1,5 +1,18 @@
 export interface HoursRange { open: string; close: string }
 export type Hours = Record<string, HoursRange[]>;
+export type ServiceAreaRule = {
+  area_id: string; country: string; region?: string; city?: string; postal_prefix?: string;
+  supported: boolean; service_ids: string[]; sourceRow: number;
+};
+export type PublishedAppointmentType = {
+  appointment_type_id: string; name: string; purpose: 'direct' | 'assessment';
+  location: 'on_site' | 'at_business' | 'remote'; duration_minutes: number; sourceRow: number;
+};
+export interface Publication {
+  versionId: string; revision: number; knowledgeVersion?: string; fixture: boolean;
+  publicEmail?: string; marketingEmail?: string; leadCapture: boolean; directBooking: boolean;
+  serviceAreaCheck: boolean; areas: ServiceAreaRule[]; appointmentTypes: PublishedAppointmentType[];
+}
 export interface Business {
   id: string; name: string; phoneNumber: string; address: string; timezone: string;
   operatingHours: Hours; serviceArea: string[]; policies: Record<string, string>;
@@ -7,14 +20,23 @@ export interface Business {
   receptionistInstructions?: string; googleSubject?: string | null;
   minimumNoticeMinutes: number; bufferBeforeMinutes: number; bufferAfterMinutes: number;
   bookingHorizonDays: number; slotIntervalMinutes: number;
-  publication?: { versionId: string; fixture: boolean; publicEmail?: string; marketingEmail?: string; leadCapture: boolean; directBooking: boolean };
+  publication?: Publication;
 }
 export type BookingPolicy = Pick<Business, 'minimumNoticeMinutes' | 'bufferBeforeMinutes' | 'bufferAfterMinutes'>;
 export interface Service {
   id: string; businessId: string; name: string; description: string; aliases: string[];
   durationMinutes: number | null; active: boolean; emergencyEligible: boolean; bookingPolicy?: BookingPolicy;
+  profile?: { externalId: string; sourceRow: number; inclusions?: string; exclusions?: string; restrictions?: string };
 }
-export interface CallContext { callId: string; agentId: string; callerNumber?: string; configurationVersionId?: string }
+export interface CallContext { callId: string; agentId: string; callerNumber?: string; configurationVersionId?: string; publicationRevision?: number }
+export interface KnowledgeEntry {
+  questionId: string; question: string; questionAliases: string[]; answer: string; section: string; paragraph: number; serviceId: string | null;
+}
+export type KnowledgeGapReason = 'MISSING' | 'CONFLICT' | 'UNAVAILABLE' | 'UNSUPPORTED';
+export interface KnowledgeGapRecord {
+  businessId: string; versionId: string; serviceId: string | null; reason: KnowledgeGapReason;
+  questionSummary: string | null; fingerprint: string;
+}
 export interface BookingInput {
   business_id: string; service_id: string; customer_name: string; customer_phone: string;
   service_address: string; appointment_start: string; problem_description: string;
@@ -50,6 +72,10 @@ export interface Store {
   businessByNumber(number: string): Promise<Business | null>;
   apiCredential(hash: string): Promise<{ id: string; businessId: string; kind: string; revokedAt: Date | null } | null>;
   callContext(businessId: string, context: CallContext, loaded?: boolean): Promise<boolean>;
+  publicationIsCurrent(businessId: string, versionId: string, revision: number): Promise<boolean>;
+  knowledgeEntries(businessId: string, versionId: string, serviceIds: readonly string[]): Promise<KnowledgeEntry[]>;
+  hasKnowledge(businessId: string, versionId: string): Promise<boolean>;
+  recordKnowledgeGap(gap: KnowledgeGapRecord): Promise<void>;
   services(businessId: string, versionId?: string): Promise<Service[]>;
   service(businessId: string, id: string, versionId?: string): Promise<Service | null>;
   attempt(id: string, businessId: string): Promise<Attempt | null>;

@@ -66,7 +66,7 @@ export class AppointmentService {
       const parsed = callBookingSchema.parse(input);
       const normalized = { ...parsed, appointment_start: new Date(parsed.appointment_start).toISOString() };
       const b = await requireBusiness(this.store, normalized.business_id);
-      requireCurrentConfiguration(b, context.configurationVersionId);
+      requireCurrentConfiguration(b, context.configurationVersionId, context.publicationRevision);
       if (!b.calendarId) {
         const assigned = await this.callInput(normalized, b, context);
         const existing = await this.store.attempt(assigned.booking_request_id, b.id);

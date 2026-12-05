@@ -18,16 +18,29 @@ export function serviceProfile(config: ImportedConfiguration, service: ImportedS
   } };
 }
 
-export function profileService(businessId: string, id: string, profile: ProfileDetails): Service {
+export function profileService(businessId: string, id: string, profile: ProfileDetails, sourceRow: number): Service {
   return { id, businessId, name: profile.service_name, description: profile.description, aliases: profile.aliases,
     active: profile.offered, emergencyEligible: profile.emergency_eligible, durationMinutes: profile.booking?.durationMinutes ?? null,
-    bookingPolicy: profile.booking };
+    bookingPolicy: profile.booking, profile: { externalId: profile.service_id, sourceRow,
+      inclusions: profile.inclusions, exclusions: profile.exclusions, restrictions: profile.restrictions } };
 }
 
-export function requireCurrentConfiguration(business: Business, versionId: string | undefined) {
-  if (versionId && business.publication?.versionId !== versionId) throw contextRequired();
+export function requireCurrentConfiguration(business: Business, versionId: string | undefined, revision?: number) {
+  if (versionId && (business.publication?.versionId !== versionId
+    || (revision !== undefined && business.publication.revision !== revision))) throw contextRequired();
 }
 
 export function contextRequired() {
   return new AppError('BUSINESS_CONTEXT_REQUIRED', 'Retrieve current business information before continuing.', 409);
+}
+
+export function requirePublication(business: Business) {
+  if (!business.publication) throw new AppError('BUSINESS_CONFIGURATION_UNPUBLISHED', 'Business information is currently unavailable.', 503);
+  return business.publication;
+}
+
+export function publicationMetadata(business: Business) {
+  const publication = requirePublication(business);
+  return { success: true as const, configuration_version_id: publication.versionId,
+    knowledge_version: publication.knowledgeVersion ?? null, is_sample_data: business.isSampleData };
 }

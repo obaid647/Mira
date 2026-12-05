@@ -4,6 +4,7 @@ import { hoursSchema } from '../businesses/business.schema.js';
 import { normalizeServiceText } from '../services/service.matcher.js';
 import { child, containedText, internalPart, parseXml } from './office.js';
 import { AppError } from '../../utils/errors.js';
+import { normalizePlace, normalizePostal } from '../service-area/coverage.js';
 
 export interface ImportDiagnostic { source: string; row?: number; field?: string; message: string }
 export interface SourceRow { row: number; cells: Map<string, string> }
@@ -359,9 +360,17 @@ export function validateWorkbook(input: ReturnType<typeof readWorkbook>) {
   for (const day of Object.keys(operatingHours)) {
     if (!hoursSchema.safeParse({ [day]: operatingHours[day] }).success) issue('Business Hours', lastHoursRow.get(day), 'Hours are reversed or overlap.');
   }
+  const coverage = new Map<string, boolean>();
   for (const row of areas) {
     if (!row.city && !row.postal_prefix) issue('Service Areas', row.sourceRow, 'Supply a city or postal prefix.');
     if (row.service_ids.some(key => !serviceIds.has(key))) issue('Service Areas', row.sourceRow, 'Unknown service.');
+    const prefix = normalizePostal(row.postal_prefix ?? '');
+    if (row.postal_prefix && !/^[A-Z0-9]+$/.test(prefix)) issue('Service Areas', row.sourceRow, 'Use a postal prefix with letters or digits.');
+    for (const id of row.service_ids.length ? row.service_ids : ['']) {
+      const key = JSON.stringify([id, row.country, normalizePlace(row.region ?? ''), normalizePlace(row.city ?? ''), prefix]);
+      if (coverage.has(key) && coverage.get(key) !== row.supported) issue('Service Areas', row.sourceRow, 'Coverage contradicts another row for the same service and location.');
+      coverage.set(key, row.supported);
+    }
   }
   if (business?.transfer_enabled && !business.transfer_phone) issue('Business Info', undefined, 'Transfer requires an approved phone number.');
   if (business?.service_area_check_enabled && !areas.some(row => row.supported)) issue('Service Areas', undefined, 'Area checks require at least one supported area.');

@@ -27,6 +27,10 @@ function uniqueSorted(services: readonly Service[]): Service[] {
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+function servicePhrases(service: Service) {
+  return [service.name, ...service.aliases, service.description];
+}
+
 /** Matches only the supplied business catalog; does not infer synonyms or availability. */
 export function matchServices(query: string, services: readonly Service[]): Service[] {
   const normalized = normalizeServiceText(query);
@@ -34,7 +38,7 @@ export function matchServices(query: string, services: readonly Service[]): Serv
   if (!queryTokens.size) return [];
 
   const catalog = services.map(service => ({ service,
-    entries: [service.name, ...service.aliases, service.description].map(normalizeServiceText).filter(Boolean),
+    entries: servicePhrases(service).map(normalizeServiceText).filter(Boolean),
   }));
   const exact = catalog.filter(({ entries }) => entries.includes(normalized));
   if (exact.length) return uniqueSorted(exact.map(({ service }) => service));
@@ -42,17 +46,58 @@ export function matchServices(query: string, services: readonly Service[]): Serv
   // Negation scope cannot be established reliably with a bag of words. Ask for
   // clarification on the whole request rather than selecting a negated mention.
   // Preserve literal configured symptoms such as "no hot water" inside a sentence.
+  if (hasUnscopedNegation(normalized, catalog.flatMap(({ entries }) => entries))) return [];
+
+  return uniqueSorted(catalog.filter(({ entries }) => entries.some(entry => {
+    const entryTokens = tokens(entry);
+    const enoughEvidence = entryTokens.size >= 2 || (!entry.includes(' ') && entryTokens.size === 1 && queryTokens.size === 1);
+    return enoughEvidence && [...entryTokens].every(token => queryTokens.has(token));
+  })).map(({ service }) => service));
+}
+
+function hasUnscopedNegation(normalized: string, phrases: string[]) {
   let remainder = ` ${normalized} `;
-  const negativeEntries = catalog.flatMap(({ entries }) => entries)
+  const negativeEntries = phrases
     .filter(entry => hasNegation(entry) && tokens(entry).size >= 2)
     .sort((a, b) => b.length - a.length);
   for (const entry of negativeEntries) {
     while (remainder.includes(` ${entry} `)) remainder = remainder.replace(` ${entry} `, ' ');
   }
-  if (hasNegation(remainder)) return [];
+  return hasNegation(remainder);
+}
 
-  return uniqueSorted(catalog.filter(({ entries }) => entries.some(entry => {
-    const entryTokens = tokens(entry);
-    return entryTokens.size >= 2 && [...entryTokens].every(token => queryTokens.has(token));
-  })).map(({ service }) => service));
+const joiner = /\b(as well as|and|plus|or)\b/g;
+const normalizeJoined = (value: string) => normalizeServiceText(value.replace(/[,;&]/g, ' and ').replace(/\b(?:and\s+)+and\b/gi, ' and '));
+
+export function matchServiceRequests(query: string, catalogue: readonly Service[]) {
+  const normalized = normalizeServiceText(query);
+  const exact = catalogue.filter(service => servicePhrases(service).some(phrase => normalizeServiceText(phrase) === normalized));
+  if (normalized && exact.length) return { alternatives: false, parts: [{ query, candidates: uniqueSorted(exact) }] };
+  const phrases = catalogue.flatMap(servicePhrases).map(normalizeServiceText);
+  if (hasUnscopedNegation(normalized, phrases)) return { alternatives: false, parts: [{ query, candidates: [] }] };
+
+  const text = normalizeJoined(query);
+  const boundaries = [...text.matchAll(joiner)];
+  if (!boundaries.length) return { alternatives: false, parts: [{ query, candidates: matchServices(query, catalogue) }] };
+  const protectedRanges = catalogue.flatMap(service => [service.name, ...service.aliases]).map(normalizeJoined).flatMap(phrase => {
+    if (phrase.search(joiner) < 0) return [];
+    const wrapped = ` ${text} `;
+    const ranges: { start: number; end: number }[] = [];
+    for (let start = wrapped.indexOf(` ${phrase} `); start >= 0; start = wrapped.indexOf(` ${phrase} `, start + 1)) {
+      ranges.push({ start, end: start + phrase.length });
+    }
+    return ranges;
+  });
+  const separators = boundaries.filter(({ index, 0: word }) => !protectedRanges
+    .some(range => index >= range.start && index + word.length <= range.end));
+  let start = 0;
+  const segments = separators.map(separator => {
+    const segment = text.slice(start, separator.index).trim();
+    start = separator.index + separator[0].length;
+    return segment;
+  });
+  segments.push(text.slice(start).trim());
+  if (segments.some(segment => !segment)) return { alternatives: false, parts: [{ query, candidates: [] }] };
+  return { alternatives: separators.some(separator => separator[0] === 'or'),
+    parts: segments.filter(segment => tokens(segment).size).map(segment => ({ query: segment, candidates: matchServices(segment, catalogue) })) };
 }

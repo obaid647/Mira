@@ -17,13 +17,14 @@ export class CallRepository {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryKey('call:' + context.callId)}::bigint)`;
       const call = await ensureCall(tx, businessId, context);
       if (loaded) {
-        const business = await tx.business.findUnique({ where: { id: businessId }, select: { activeConfigurationId: true } });
-        if (business?.activeConfigurationId !== context.configurationVersionId) throw contextRequired();
+        const business = await tx.business.findUnique({ where: { id: businessId }, select: { activeConfigurationId: true, publicationRevision: true } });
+        if (business?.activeConfigurationId !== context.configurationVersionId || business?.publicationRevision !== context.publicationRevision) throw contextRequired();
         await tx.callLog.update({ where: { retellCallId: context.callId }, data: {
-          businessInformationRetrievedAt: new Date(), configurationVersionId: context.configurationVersionId,
+          businessInformationRetrievedAt: new Date(), configurationVersionId: context.configurationVersionId, publicationRevision: context.publicationRevision,
         } });
       }
-      return loaded || (call.businessInformationRetrievedAt !== null && call.configurationVersionId === context.configurationVersionId);
+      return loaded || (call.businessInformationRetrievedAt !== null && call.configurationVersionId === context.configurationVersionId
+        && call.publicationRevision === context.publicationRevision);
     });
   }
   async record(u: WebhookUpdate) {

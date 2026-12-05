@@ -6,7 +6,7 @@ import type { ImportedConfiguration } from '../configuration/workbook.js';
 
 const businessRelations = {
   googleConnection: { select: { googleSubject: true, selectedCalendarId: true, status: true } },
-  activeConfiguration: { select: { id: true, approvedAt: true, configuration: true, batch: { select: { classification: true } } } },
+  activeConfiguration: { select: { id: true, knowledgeLabel: true, approvedAt: true, configuration: true, batch: { select: { classification: true } } } },
 } satisfies Prisma.BusinessInclude;
 
 function decode(row: Prisma.BusinessGetPayload<{ include: typeof businessRelations }> | null): Business | null {
@@ -14,16 +14,22 @@ function decode(row: Prisma.BusinessGetPayload<{ include: typeof businessRelatio
   const config = businessConfigSchema.safeParse(row);
   if (!config.success) throw new AppError('BUSINESS_CONFIGURATION_ERROR', 'The business configuration needs attention.', 503);
   const { googleConnection: connection, activeConfiguration: active, ...business } = row;
-  const approved = active?.approvedAt ? (active.configuration as unknown as ImportedConfiguration).business : undefined;
+  const approved = active?.approvedAt ? active.configuration as unknown as ImportedConfiguration : undefined;
   return { ...business, ...config.data, calendarId: connection?.status === 'CONNECTED' ? connection.selectedCalendarId : null, googleSubject: connection?.googleSubject ?? null,
     publication: active && approved ? {
-      versionId: active.id, fixture: active.batch.classification === 'FIXTURE',
-      publicEmail: approved.public_email, marketingEmail: approved.marketing_email,
-      directBooking: approved.direct_booking_enabled, leadCapture: approved.lead_capture_enabled,
+      versionId: active.id, revision: row.publicationRevision, knowledgeVersion: active.knowledgeLabel ?? undefined,
+      fixture: active.batch.classification === 'FIXTURE',
+      publicEmail: approved.business.public_email, marketingEmail: approved.business.marketing_email,
+      directBooking: approved.business.direct_booking_enabled, leadCapture: approved.business.lead_capture_enabled,
+      serviceAreaCheck: approved.business.service_area_check_enabled, areas: approved.areas,
+      appointmentTypes: approved.appointmentTypes,
     } : undefined };
 }
 export class BusinessRepository {
   constructor(private db: PrismaClient) {}
+  async publicationIsCurrent(id: string, versionId: string, revision: number) {
+    return !!await this.db.business.findFirst({ where: { id, activeConfigurationId: versionId, publicationRevision: revision }, select: { id: true } });
+  }
   async byId(id: string) { return decode(await this.db.business.findUnique({ where: { id }, include: businessRelations })); }
   async byAgent(retellAgentId: string) { return decode(await this.db.business.findUnique({ where: { retellAgentId }, include: businessRelations })); }
   async byNumber(number: string) {

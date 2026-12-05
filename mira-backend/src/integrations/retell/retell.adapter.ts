@@ -7,7 +7,7 @@ import { AppError, invalid } from '../../utils/errors.js';
 import { optionalCaller } from '../../utils/phone.js';
 import { authorize, type AuthenticatedRequest, unauthorized } from '../../middleware/auth.js';
 import { contextRequired } from '../../modules/configuration/configuration.policy.js';
-import type { RetellFunction } from './retell.schemas.js';
+import { retellArguments, type RetellFunction } from './retell.schemas.js';
 
 export type RawRequest = Request & { rawBody?: Buffer };
 export const callSchema = z.object({ call_id: z.string().min(1).max(200), agent_id: z.string().min(1).max(200), from_number: z.string().max(50).optional(), to_number: z.string().max(50).optional(), call_type: z.enum(['phone_call', 'web_call']).optional(), direction: z.enum(['inbound', 'outbound']).optional() });
@@ -28,7 +28,8 @@ export async function verifySignature(req: RawRequest, env: Env): Promise<void> 
   if (!env.RETELL_API_KEY || !signature || !req.rawBody || !timestamp || Math.abs(Date.now() - Number(timestamp)) > 300000
     || !await Retell.verify(req.rawBody.toString('utf8'), env.RETELL_API_KEY, signature)) throw new AppError('UNAUTHORIZED', 'Unauthorized request.', 401);
 }
-export async function adaptFunction(req: RawRequest, name: RetellFunction, env: Env, store: Store): Promise<{ args: unknown; context: CallContext; business: Business }> {
+export async function adaptFunction<Name extends RetellFunction>(req: RawRequest, name: Name, env: Env, store: Store):
+  Promise<{ args: z.output<(typeof retellArguments)[Name]>; context: CallContext; business: Business }> {
   await verifySignature(req, env);
   const envelope = envelopeSchema.parse(req.body);
   if (envelope.name !== name) throw invalid('The requested function does not match the endpoint.');
@@ -39,8 +40,10 @@ export async function adaptFunction(req: RawRequest, name: RetellFunction, env: 
   if (!publication || (env.CONFIGURATION_ENVIRONMENT !== 'sandbox' && (publication.fixture || business.isSampleData))) {
     throw new AppError('BUSINESS_CONFIGURATION_UNPUBLISHED', 'Business information is currently unavailable.', 503);
   }
+  const args = retellArguments[name].parse(envelope.args) as z.output<(typeof retellArguments)[Name]>;
   const context = { callId: envelope.call.call_id, agentId: envelope.call.agent_id,
-    callerNumber: optionalCaller(envelope.call.from_number), configurationVersionId: publication.versionId };
-  if (name !== 'get_business_information' && !await store.callContext(business.id, context)) throw contextRequired();
-  return { args: envelope.args, context, business };
+    callerNumber: optionalCaller(envelope.call.from_number), configurationVersionId: publication.versionId, publicationRevision: publication.revision };
+  const startup = name === 'get_business_information' && !Object.keys(args).length;
+  if (!startup && !await store.callContext(business.id, context)) throw contextRequired();
+  return { args, context, business };
 }
