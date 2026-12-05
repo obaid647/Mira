@@ -6,6 +6,8 @@ Provision the tenant, Retell routing, and any required Google Calendar connectio
 
 Run the private CLI from a trusted operator environment with the backend database connection. Set `CONFIGURATION_OPERATOR` to the accountable operator identity. Set `CONFIGURATION_ENVIRONMENT=sandbox` only in an isolated staging deployment. The default is `live`. Fixture activation requires a sandbox deployment and a business provisioned with `isSampleData: true`. The supplied Cambridge Painting files are classified as fixtures.
 
+For the CLI, configure the database connection, the operator identity, and the deployment mode. The server validates its provider settings separately.
+
 ```sh
 npm run business:import -- stage --business TENANT --workbook business.xlsx --knowledge knowledge.docx
 npm run business:import -- preview --business TENANT --batch BATCH_ID

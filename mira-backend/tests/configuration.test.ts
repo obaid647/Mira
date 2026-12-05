@@ -4,6 +4,24 @@ import { readOfficeArchive } from '../src/modules/configuration/office.js';
 import { readWorkbook, validateWorkbook } from '../src/modules/configuration/workbook.js';
 import { exportAnswers, readKnowledge } from '../src/modules/knowledge/document.js';
 import { fixtureRows, makeKnowledge, makeWorkbook } from './fixtures/configuration.js';
+import { parseConfigurationEnv, parseEnv } from '../src/config/env.js';
+
+describe('Configuration CLI environment', () => {
+  const database = { DATABASE_URL: 'postgresql://localhost:5432/mira', OPERATOR_API_KEY: 'test-operator-key-at-least-32-characters' };
+
+  it('validates database settings independently of partial Google credentials', () => {
+    const input = { ...database, GOOGLE_CLIENT_ID: 'partial' };
+    expect(parseConfigurationEnv(input)).toMatchObject({ CONFIGURATION_ENVIRONMENT: 'live', DATABASE_SSL: true });
+    expect(() => parseEnv(input)).toThrow(/Configure Google client credentials and encryption keyring together/);
+    expect(parseConfigurationEnv({ DATABASE_URL: database.DATABASE_URL })).not.toHaveProperty('OPERATOR_API_KEY');
+  });
+
+  it('preserves connection validation for the operator CLI', () => {
+    expect(() => parseConfigurationEnv({ DATABASE_URL: 'postgresql://localhost:6543/mira' })).toThrow(/session pooler/);
+    expect(() => parseConfigurationEnv({ ...database, NODE_ENV: 'production', DATABASE_SSL: 'false' })).toThrow(/verified TLS/);
+    expect(() => parseConfigurationEnv({ DATABASE_URL: 'invalid' })).toThrow(/DATABASE_URL/);
+  });
+});
 
 describe('Phase 1 Office document validation', () => {
   it.each(['painting', 'bicycle'] as const)('parses a %s workbook without evaluating its audit formulas', async industry => {

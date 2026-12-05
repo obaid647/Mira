@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { parseEnv } from '../src/config/env.js';
+import { parseConfigurationEnv } from '../src/config/env.js';
 import { createDatabase } from '../src/config/database.js';
 import { PostgresBookingLock } from '../src/modules/appointments/booking-lock.js';
 import { ConfigurationService } from '../src/modules/configuration/configuration.service.js';
@@ -31,7 +31,7 @@ try {
   const args = parsed.values;
   const businessId = required(args.business, '--business', 128);
   const actor = required(process.env.CONFIGURATION_OPERATOR, 'CONFIGURATION_OPERATOR', 128);
-  const env = parseEnv(process.env);
+  const env = parseConfigurationEnv(process.env);
   const db = createDatabase(env);
   db.lockPool.on('error', () => process.stderr.write('An idle configuration lock connection failed.\n'));
   try {
@@ -84,7 +84,12 @@ try {
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   } finally { await db.close(); }
 } catch (error) {
-  const message = error instanceof AppError ? error.code + ' ' + error.message : 'Configuration command failed. Check its arguments, file paths, and database access.';
+  let message = 'Configuration command failed. Check its arguments, file paths, and database access.';
+  if (error instanceof AppError) message = error.code + ' ' + error.message;
+  if (error instanceof z.ZodError) {
+    const fields = [...new Set(error.issues.map(issue => issue.path.join('.')))];
+    message = 'INVALID_CONFIGURATION_ENVIRONMENT Check these settings: ' + fields.join(', ') + '.';
+  }
   process.stderr.write(message + '\n');
   process.exitCode = 1;
 }
