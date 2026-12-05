@@ -79,13 +79,14 @@ P0 = required before full pilot; P1 = after pilot; P2 = scale/commercial work. P
 
 ## Phase 1 — Client configuration and approved document ingestion
 
-**Implementation status:** Phase 1 is implemented in the backend and exercised with synthetic tenants and disposable PostgreSQL. Dedicated staging-agent and test-phone acceptance remains open. The private operator workflow and file templates are in [configuration-import.md](configuration-import.md).
+**Implementation status:** Phase 1 is implemented in the backend and exercised with synthetic tenants and disposable PostgreSQL. The operator confirmed that all five Retell tools and the post-call booking confirmation SMS work in the Railway test deployment. The private operator workflow and file templates are in [configuration-import.md](configuration-import.md).
 
 First define the canonical shared tool contract and tenant capability schema; replace old schemas as each feature lands. The backend and multi-tenancy are complete. Do not reopen them as standalone workstreams.
 
 ### 1.0 Minimal integration setup (part of Phase 1)
 
-- [ ] Configure the dedicated staging database, Google test account, unpublished Retell agent, and test phone number. Verify startup and service retrieval on the staging number.
+- [x] Verify signed startup, service retrieval, availability, appointment creation, lead capture, and post-call booking confirmation SMS in the Railway test deployment. Result reported by the operator.
+- [ ] Record the staging database isolation check and confirm routing on the dedicated inbound number if the smoke test ran in the Retell browser tester.
 - [x] Refactor the proposed painting API contract into one canonical `/api/retell/` contract using existing authenticated tenant resolution, signed call context and agent/number binding. Retain the required `get_business_information` startup context operation; replace obsolete schemas directly.
 - [x] Generate new tool schemas from backend Zod definitions and extend the existing schema generator and OpenAPI documentation and replace superseded schemas. Add targeted contract and tenant-isolation tests as each feature is implemented.
 - [x] Run relevant regression tests with each change; this is routine release protection, not a new backend stabilization phase.
@@ -128,7 +129,7 @@ Use `Cambridge_Painting_Sample_Pricing.xlsx` as a schema fixture, not approved c
 
 **Implemented modules:** `src/modules/configuration/`, `src/modules/knowledge/`, `scripts/import-business.ts` (new). Extend operator routes only if needed.
 
-**Acceptance still pending on a live staging number.** Automated acceptance covers the remaining workflow checks.
+**Acceptance evidence:** Automated PostgreSQL tests cover two unrelated businesses, tenant isolation, invalid imports, approved knowledge search, rollback, and rejection of fixture publication in live mode. The operator confirmed the staging Retell and SMS workflow above.
 
 **Done when:** a second unrelated business can be configured using the same generic templates without code changes, sample workbook loads in staging, invalid imports fail atomically, an approved test DOCX can be searched, rollback works, tenant A cannot read tenant B's sources, and production cannot activate fixtures.
 
