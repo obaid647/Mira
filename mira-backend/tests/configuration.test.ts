@@ -68,19 +68,31 @@ describe('Phase 1 Office document validation', () => {
     const doc = await makeKnowledge('first-kb', 'Clear the work area.');
     const { entries, diagnostics } = readKnowledge(await readOfficeArchive(doc), 'first-kb', new Set(['S001']));
     expect(diagnostics).toEqual([]);
-    expect(entries.map(({ questionId, externalServiceId }) => [questionId, externalServiceId])).toEqual([['FAQ01', undefined], ['FAQ02', 'S001']]);
+    expect(entries.map(({ questionId, externalServiceId }) => [questionId, externalServiceId]))
+      .toEqual([['FAQ01', undefined], ['FAQ02', 'S001'], ['FAQ04', undefined]]);
+    expect(entries[2]?.questionAliases).toEqual(['How can I pay?']);
     const exported = (await readOfficeArchive(await exportAnswers(entries))).get('word/document.xml')!.toString('utf8');
     expect(exported).toContain('Clear the work area.');
-    for (const excluded of ['Template instruction', 'NOT PROVIDED', 'FAQ01', 'What preparation']) expect(exported).not.toContain(excluded);
+    for (const excluded of ['Template instruction', 'NOT PROVIDED', 'FAQ01', 'What preparation', 'invent a warranty', 'How can I pay?']) {
+      expect(exported).not.toContain(excluded);
+    }
   });
 
   it('reports knowledge version mismatch, duplicate IDs, and workbook-owned topics', async () => {
     const bytes = await makeKnowledge('first-kb', 'Clear the work area.', [
-      'FAQ01 | Question: Duplicate?', 'FAQ04 | Question: When are you open?', 'Topic: hours', 'Answer: Always.',
+      'FAQ01 | Question: Duplicate?', 'FAQ05 | Question: When are you open?', 'Topic: hours', 'Answer: Always.',
     ]);
     const { diagnostics } = readKnowledge(await readOfficeArchive(bytes), 'wrong-version', new Set(['S001']));
     expect(diagnostics.map(issue => issue.message)).toEqual(expect.arrayContaining([
       expect.stringMatching(/duplicate/), expect.stringMatching(/structured workbook/), expect.stringMatching(/match the workbook/),
     ]));
+  });
+
+  it('rejects contradictory coverage after normalizing a shared service and location', async () => {
+    const rows = fixtureRows('bicycle', 'coverage');
+    rows['Service Areas']!.push(['A1', 'CA', 'BC', 'Example City', 'A1-A', 'true', 'S001'],
+      ['A2', 'CA', 'bc', 'example city', 'a1a', 'false', 'S001']);
+    const { diagnostics } = validateWorkbook(readWorkbook(await readOfficeArchive(makeWorkbook(rows))));
+    expect(diagnostics).toContainEqual(expect.objectContaining({ source: 'Service Areas', row: 3, message: expect.stringMatching(/contradicts/) }));
   });
 });

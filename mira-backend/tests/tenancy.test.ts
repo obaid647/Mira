@@ -43,7 +43,7 @@ describe('Independent businesses', () => {
     const valid = { ...mismatch, to_number: '+15195550200' };
     const call = (name: string, args: object = {}) => signed(name, args, undefined, undefined, undefined, valid);
     expect((await call('get_business_information')).status).toBe(200);
-    expect((await call('get_services', { service_query: 'pipe repair' })).body.service).toMatchObject({ id: 'other:pipe-repair' });
+    expect((await call('get_services', { service_query: 'pipe repair' })).body.matches).toMatchObject([{ service_id: 'other:pipe-repair' }]);
     expect((await call('get_services', { business_id: 'demo-business', service_query: 'pipe repair' })).status).toBe(400);
     store.businesses.get('other')!.publication!.versionId = 'other-new';
     expect((await call('get_services', { service_query: 'pipe repair' })).body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED');

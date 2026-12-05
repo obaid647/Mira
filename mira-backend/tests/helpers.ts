@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { createApp } from '../src/app.js';
 import { demoBusiness, demoServices } from '../prisma/demo-data.js';
-import type { Appointment, Attempt, BookingInput, BookingLock, Business, CallContext, Interval, LeadInput, Store, WebhookUpdate } from '../src/types/domain.js';
+import type { Appointment, Attempt, BookingInput, BookingLock, Business, CallContext, Interval, KnowledgeEntry, KnowledgeGapRecord, LeadInput, Publication, Store, WebhookUpdate } from '../src/types/domain.js';
 import type { Calendar, CalendarEvent } from '../src/integrations/google-calendar/calendar.types.js';
 import { overlaps } from '../src/modules/appointments/availability.service.js';
 import { AppError } from '../src/utils/errors.js';
@@ -24,17 +24,20 @@ export const signedTool = (app: ReturnType<typeof createApp>, name: string, args
   return request(app).post('/api/retell/' + name.replaceAll('_', '-')).set('x-api-key', overrides.key ?? testEnv().API_KEY)
     .set('x-retell-signature', signature).set('Content-Type', 'application/json').send(raw);
 };
-export const publication = (id: string): Business['publication'] => ({ versionId: id + '-v1', fixture: true, leadCapture: true, directBooking: true });
+export const publication = (id: string): Publication => ({ versionId: id + '-v1', revision: 1, fixture: true,
+  leadCapture: true, directBooking: true, serviceAreaCheck: false, areas: [], appointmentTypes: [] });
 export class MemoryStore implements Store, NotificationStore {
   notifications = new Map<string, PendingSms & { appointmentId: string; retellCallId: string | null; state: 'PENDING' | 'CLAIMED' | SmsResult['state']; twilioSid?: string; errorCode?: string }>();
   businesses = new Map<string, Business>([['demo-business', { ...demoBusiness('demo-business', 'sample-calendar', 'agent-demo'), publication: publication('demo-business') }]]);
   serviceRecords = demoServices();
+  knowledgeRecords: (KnowledgeEntry & { businessId: string; versionId: string })[] = [];
+  gaps = new Map<string, KnowledgeGapRecord>();
   attempts = new Map<string, Attempt>(); appointments = new Map<string, Appointment>();
   customers = new Map<string, { id: string; name: string; phone: string }>();
   leads = new Map<string, { id: string; fingerprint: string; input: LeadInput; callId: string | null }>();
   calls = new Map<string, WebhookUpdate & { appointmentId?: string }>(); receipts = new Set<string>();
   credentials = new Map([[secretHash(testEnv().API_KEY), { id: 'test-key', businessId: 'demo-business', kind: 'tools', revokedAt: null as Date | null }]]);
-  numbers = new Map<string, string>(); loadedCalls = new Map<string, { businessId: string; versionId?: string }>();
+  numbers = new Map<string, string>(); loadedCalls = new Map<string, { businessId: string; versionId?: string; revision?: number }>();
   async ping() {}
   async business(id: string) { return this.businesses.get(id) ?? null; }
   async businessByAgent(id: string) { return [...this.businesses.values()].find(b => b.retellAgentId === id) ?? null; }
@@ -44,8 +47,24 @@ export class MemoryStore implements Store, NotificationStore {
     const existing = this.loadedCalls.get(context.callId);
     const owner = existing?.businessId ?? this.calls.get(context.callId)?.businessId;
     if (owner && owner !== businessId) throw new AppError('UNAUTHORIZED', 'Wrong business.', 401);
-    if (loaded) this.loadedCalls.set(context.callId, { businessId, versionId: context.configurationVersionId });
-    return loaded || (existing?.businessId === businessId && existing.versionId === context.configurationVersionId);
+    if (loaded) this.loadedCalls.set(context.callId, { businessId, versionId: context.configurationVersionId, revision: context.publicationRevision });
+    return loaded || (existing?.businessId === businessId && existing.versionId === context.configurationVersionId
+      && existing.revision === context.publicationRevision);
+  }
+  async publicationIsCurrent(businessId: string, versionId: string, revision: number) {
+    const publication = this.businesses.get(businessId)?.publication;
+    return publication?.versionId === versionId && publication.revision === revision;
+  }
+  async knowledgeEntries(businessId: string, versionId: string, serviceIds: readonly string[]) {
+    return this.knowledgeRecords.filter(row => row.businessId === businessId && row.versionId === versionId
+      && (!row.serviceId || serviceIds.includes(row.serviceId)));
+  }
+  async hasKnowledge(businessId: string, versionId: string) {
+    return this.knowledgeRecords.some(row => row.businessId === businessId && row.versionId === versionId
+      && (!row.serviceId || this.serviceRecords.some(service => service.id === row.serviceId && service.businessId === businessId && service.active)));
+  }
+  async recordKnowledgeGap(gap: KnowledgeGapRecord) {
+    this.gaps.set(this.key(gap.businessId, gap.fingerprint), gap);
   }
   async services(businessId: string) { return this.serviceRecords.filter(s => s.businessId === businessId); }
   async service(businessId: string, id: string) { return this.serviceRecords.find(s => s.businessId === businessId && s.id === id) ?? null; }

@@ -30,6 +30,8 @@ import type { BookingLock } from '../src/types/domain.js';
 import { AppError } from '../src/utils/errors.js';
 import { ConfigurationService } from '../src/modules/configuration/configuration.service.js';
 import { fixtureRows, makeWorkbook, makeKnowledge } from './fixtures/configuration.js';
+import { KnowledgeRepository } from '../src/modules/knowledge/knowledge.repository.js';
+import { verifyAreaToken } from '../src/modules/service-area/service-area.service.js';
 
 describe('Real PostgreSQL migrations and concurrency', () => {
   let embedded: EmbeddedPostgres | undefined, admin: Pool | undefined;
@@ -351,7 +353,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(pending.status).toBe('REVOCATION_PENDING'); expect(pending.encryptedToken).toBeTruthy();
     held = true; await guarded.disconnect('oauth-a'); expect((await service.status('oauth-a')).status).toBe('DISCONNECTED');
   });
-  it('publishes two unrelated businesses, isolates sources, and restores a prior snapshot', async () => {
+  it('serves verified tools for two unrelated businesses and invalidates call context across rollback', async () => {
     const painting = 'configuration-painting', bicycle = 'configuration-bicycle';
     await tenant(painting); await tenant(bicycle);
     for (const businessId of [painting, bicycle]) {
@@ -365,7 +367,15 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const otherConnection = new ConfigurationService(db2.prisma, lock2, 'sandbox');
     const live = new ConfigurationService(db1.prisma, lock1, 'live');
     const stage = async (businessId: string, industry: 'painting' | 'bicycle', label: string, answer: string, revised = false) => {
-      const workbook = makeWorkbook(fixtureRows(industry, label, revised));
+      const rows = fixtureRows(industry, label, revised);
+      if (industry === 'painting') {
+        rows['Business Info']!.push(['service_area_check_enabled', 'true']);
+        rows.Services!.push(['S002', 'Cabinet Painting', 'Paints cabinet fronts.', 'cupboards;cabinet painting;cabinets',
+          'true', 'true', '', 'Standard cabinet preparation.']);
+        rows['Service Areas']!.push(['A001', 'CA', 'ON', 'Example City', '', 'true', ''],
+          ['A002', 'CA', 'ON', 'Example City', 'N1A', 'false', 'S002']);
+      }
+      const workbook = makeWorkbook(rows);
       const docx = await makeKnowledge(label + '-kb', answer);
       const batch = await config.stage(businessId, 'operator-test', workbook, docx, true);
       expect(batch.diagnostics).toEqual([]);
@@ -378,10 +388,14 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const hashes = (batch: typeof initial) => batch.sources.map(source => source.sha256);
     const approve = (businessId: string, batch: typeof initial) =>
       config.approve(businessId, batch.version!.id, 'operator-test', 'Fixture reviewer', 'test-approval', hashes(batch));
-    const app = createApp({ env: testEnv(), store: createStore(db1.prisma), db: db1.prisma, lock: lock1, calendar: new FakeCalendar(), logger: createLogger('silent'), now });
-    const send = (businessId: string, name: string, args: object = {}) => signedTool(app, name, args, {
-      key: businessId, call: { agent_id: businessId, call_id: businessId, call_type: 'phone_call', direction: 'inbound',
-        to_number: businessId === painting ? '+15195550190' : '+15195550191' },
+    const areaSecret = 'test-area-signing-secret-for-fixtures';
+    const env = { ...testEnv(), AREA_TOKEN_SECRET: areaSecret };
+    const buildApp = (database: typeof db1, lock: BookingLock, appEnv = env) => createApp({ env: appEnv, store: createStore(database.prisma),
+      db: database.prisma, lock, calendar: new FakeCalendar(), logger: createLogger('silent'), now });
+    const app = buildApp(db1, lock1), peer = buildApp(db2, lock2);
+    const send = (businessId: string, name: string, args: object = {}, overrides: { key?: string; call?: object; app?: typeof app } = {}) => signedTool(overrides.app ?? app, name, args, {
+      key: overrides.key ?? businessId, call: { agent_id: businessId, call_id: businessId, call_type: 'phone_call', direction: 'inbound',
+        to_number: businessId === painting ? '+15195550190' : '+15195550191', ...overrides.call },
     });
     await send(painting, 'get_business_information').expect(503);
     await expect(config.preview(bicycle, initial.id)).rejects.toMatchObject({ code: 'CONFIGURATION_NOT_FOUND' });
@@ -397,33 +411,79 @@ describe('Real PostgreSQL migrations and concurrency', () => {
 
     const paintingInfo = await send(painting, 'get_business_information').expect(200);
     const bikeInfo = await send(bicycle, 'get_business_information').expect(200);
-    expect(paintingInfo.body).toMatchObject({ timezone: 'America/Toronto', capabilities: { direct_booking: false, lead_capture: true, estimates: false } });
-    expect(bikeInfo.body).toMatchObject({ timezone: 'America/Vancouver', capabilities: { direct_booking: true, lead_capture: false, estimates: false } });
-    const paintService = (await send(painting, 'get_services', { service_query: 'paint walls' }).expect(200)).body.service;
-    const bikeService = (await send(bicycle, 'get_services', { service_query: 'bike tune-up' }).expect(200)).body.service;
+    expect(paintingInfo.body).toMatchObject({ timezone: 'America/Toronto',
+      capabilities: { direct_booking: false, lead_capture: true, estimates: false, knowledge_search: true, service_area_check: true } });
+    expect(bikeInfo.body).toMatchObject({ timezone: 'America/Vancouver',
+      capabilities: { direct_booking: true, lead_capture: false, estimates: false, knowledge_search: true, service_area_check: false } });
+    await send(painting, 'get_business_information', {}, { app: buildApp(db1, lock1, { ...env, CONFIGURATION_ENVIRONMENT: 'live' }) }).expect(503);
+    await send(painting, 'get_business_information', { fact: 'hours' }, { call: { call_id: 'new-fact-call' } }).expect(409);
+    expect((await send(painting, 'get_business_information', { fact: 'hours' }).expect(200)).body)
+      .toMatchObject({ status: 'verified', value: { '1': [{ open: '09:00', close: '17:00' }] }, sources: [{ sheet: 'Business Hours' }] });
+    const paintService = (await send(painting, 'get_services', { service_query: 'bedroom repaint' }).expect(200)).body.matches[0];
+    const bikeService = (await send(bicycle, 'get_services', { service_query: 'bike tune-up' }).expect(200)).body.matches[0];
+    const cabinetService = (await send(painting, 'get_services', { service_query: 'cupboards' }).expect(200)).body.matches[0];
+    expect(cabinetService.name).toBe('Cabinet Painting');
+    expect((await send(painting, 'get_services', { service_query: 'I want cabinets plus walls' }).expect(200)).body)
+      .toMatchObject({ status: 'supported', matches: [{ service_id: cabinetService.service_id }, { service_id: paintService.service_id }] });
+    expect((await send(painting, 'get_services', { service_query: 'walls and deck work' }).expect(200)).body)
+      .toMatchObject({ status: 'partial', matches: [{ service_id: paintService.service_id }], unresolved: [{ reason: 'unmatched' }] });
     expect(paintService).toMatchObject({ duration_minutes: null });
     expect(bikeService).toMatchObject({ duration_minutes: 30 });
-    expect(paintService.id).not.toBe(bikeService.id);
+    expect(paintService.service_id).not.toBe(bikeService.service_id);
     expect(bikeService).not.toHaveProperty('price');
     expect((await config.search(painting, 'FAQ01')).entries[0]?.answer).toBe('Clear the walls.');
     expect((await config.search(bicycle, 'walls')).entries).toEqual([]);
     expect((await config.search(painting, 'FAQ02')).entries).toEqual([]);
     expect((await config.search(painting, 'FAQ02', 'S001')).entries).toHaveLength(1);
+    const paintIds = [paintService.service_id], bikeIds = [bikeService.service_id];
+    await send(painting, 'get_service_details', { service_ids: paintIds }, { key: bicycle }).expect(401);
+    await send(painting, 'get_service_details', { service_ids: paintIds }, { call: { to_number: '+15195550191' } }).expect(401);
+    await send(painting, 'get_service_details', { service_ids: paintIds, business_id: bicycle }).expect(400);
+    await send(bicycle, 'get_service_details', { service_ids: paintIds }).expect(404);
+    expect((await send(painting, 'get_service_details', { service_ids: paintIds, field: 'inclusions' }).expect(200)).body)
+      .toMatchObject({ configuration_version_id: initialId, details: [{ facts: [{ value: 'Standard wall preparation.' }], sources: [{ sheet: 'Services', row: 2 }] }] });
+    expect((await send(bicycle, 'get_service_details', { service_ids: bikeIds, field: 'inclusions' }).expect(200)).body)
+      .toMatchObject({ configuration_version_id: otherId, details: [{ facts: [{ value: 'Safety inspection.' }] }] });
+    const preparation = { question: 'What preparation should I do?' };
+    expect((await send(painting, 'search_business_knowledge', preparation).expect(200)).body)
+      .toMatchObject({ status: 'verified', knowledge_version: 'v1-kb', results: [{ answer: 'Clear the walls.', sources: [{ question_id: 'FAQ01' }] }] });
+    expect((await send(bicycle, 'search_business_knowledge', preparation).expect(200)).body.results[0].answer).toBe('Set the bicycle by the driveway.');
+    await send(bicycle, 'search_business_knowledge', { ...preparation, service_ids: paintIds }).expect(404);
+    expect((await send(painting, 'search_business_knowledge', { question: 'How can I pay?' }).expect(200)).body.results[0].answer)
+      .toBe('Credit cards are accepted.');
+    expect((await send(painting, 'search_business_knowledge', { question: 'What warranty is offered?' }).expect(200)).body)
+      .toMatchObject({ status: 'missing', results: [{ answer: null, sources: [] }] });
+    const location = { country: 'CA', region: 'ON', city: 'Example City', postal_code: 'N1A 1A1' };
+    const area = (await send(painting, 'verify_service_area', { ...location, service_ids: paintIds }).expect(200)).body;
+    expect(area).toMatchObject({ status: 'supported', results: [{ sources: [{ sheet: 'Service Areas', area_id: 'A001' }] }] });
+    expect((await send(painting, 'verify_service_area', { ...location, service_ids: [cabinetService.service_id] }).expect(200)).body)
+      .toMatchObject({ status: 'unsupported' });
+    expect((await send(bicycle, 'verify_service_area', { ...location, service_ids: bikeIds }).expect(200)).body.status).toBe('unavailable');
+    const binding = { businessId: painting, callId: painting, versionId: initialId, revision: 1, serviceIds: paintIds, location };
+    expect(verifyAreaToken(area.area_token, areaSecret, binding, now())).toBe(true);
+    const gap = { reason: 'missing', service_id: paintService.service_id, question_summary: 'Do you offer a warranty?' };
+    await Promise.all([send(painting, 'log_knowledge_gap', gap).expect(200), send(painting, 'log_knowledge_gap', gap, { app: peer }).expect(200)]);
+    await send(bicycle, 'log_knowledge_gap', gap).expect(404);
+    const gapRepository = new KnowledgeRepository(db2.prisma);
+    expect(await gapRepository.listGaps(painting, 50)).toMatchObject([{ versionId: initialId, questionSummary: gap.question_summary }]);
+    expect(await gapRepository.listGaps(bicycle, 50)).toEqual([]);
+    await expect(db1.prisma.knowledgeGap.create({ data: { businessId: bicycle, versionId: otherId, serviceId: paintService.service_id,
+      reason: 'MISSING', fingerprint: 'foreign-key-test' } })).rejects.toThrow();
     const operator = '/api/operator/businesses/' + painting;
     await request(app).patch(operator).set('x-operator-key', testEnv().OPERATOR_API_KEY).send({ name: 'Unapproved edit' }).expect(409);
     await request(app).post(operator + '/services').set('x-operator-key', testEnv().OPERATOR_API_KEY)
       .send({ name: 'Unapproved', description: 'Unapproved edit', aliases: [], durationMinutes: 30 }).expect(409);
     await request(app).get(operator).set('x-api-key', bicycle).expect(401);
     await expect(db1.prisma.business.update({ where: { id: bicycle }, data: { activeConfigurationId: initialId } })).rejects.toThrow();
-    await send(painting, 'check_availability', { service_id: paintService.id, date: '2026-10-12' }).expect(409);
-    await send(bicycle, 'check_availability', { service_id: paintService.id, date: '2026-10-12' }).expect(404);
+    await send(painting, 'check_availability', { service_id: paintService.service_id, date: '2026-10-12' }).expect(409);
+    await send(bicycle, 'check_availability', { service_id: paintService.service_id, date: '2026-10-12' }).expect(404);
     await send(bicycle, 'create_lead', { service_requested: 'tune-up', notes: 'Please call', lead_request_id: 'test-lead' }).expect(409);
 
-    const available = await send(bicycle, 'check_availability', { service_id: bikeService.id, date: '2026-10-12' }).expect(200);
+    const available = await send(bicycle, 'check_availability', { service_id: bikeService.service_id, date: '2026-10-12' }).expect(200);
     const booked = await send(bicycle, 'create_appointment', callBooking({
-      service_id: bikeService.id, appointment_start: available.body.available_slots[0].start,
+      service_id: bikeService.service_id, appointment_start: available.body.available_slots[0].start,
     })).expect(200);
-    expect(await db1.prisma.appointment.findUnique({ where: { id: booked.body.appointment_id } })).toMatchObject({ businessId: bicycle, serviceId: bikeService.id });
+    expect(await db1.prisma.appointment.findUnique({ where: { id: booked.body.appointment_id } })).toMatchObject({ businessId: bicycle, serviceId: bikeService.service_id });
     await db1.prisma.bookingAttempt.update({ where: { businessId_bookingRequestId: { businessId: bicycle, bookingRequestId: booked.body.booking_request_id } }, data: { state: 'INSERTING' } });
     const bikeRevision = await stage(bicycle, 'bicycle', 'v2', 'Leave the bicycle in the garage.', true);
     await approve(bicycle, bikeRevision);
@@ -440,12 +500,13 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(updates.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'STALE_CONFIGURATION' } });
     const active = (await config.activeKnowledge(painting)).id;
     await send(painting, 'get_services', { service_query: 'paint walls' }).expect(409);
-    expect((await send(painting, 'get_business_information').expect(200)).body.configuration_version_id).toBe(active);
+    expect((await send(painting, 'get_business_information', {}, { call: { call_id: 'second-painting-call' } }).expect(200)).body.configuration_version_id).toBe(active);
     await config.activate(painting, initialId, active, 'operator-test', 'ROLLBACK');
     await send(painting, 'get_services', { service_query: 'paint walls' }).expect(409);
     expect((await send(painting, 'get_business_information').expect(200)).body.name).toBe('Example Painting');
+    expect(verifyAreaToken(area.area_token, areaSecret, { ...binding, revision: 3 }, now())).toBe(false);
     expect((await config.search(painting, 'FAQ01')).entries[0]?.answer).toBe('Clear the walls.');
-    expect((await send(painting, 'get_services', { service_query: 'paint walls' }).expect(200)).body.service.id).toBe(paintService.id);
+    expect((await send(painting, 'get_services', { service_query: 'paint walls' }).expect(200)).body.matches[0].service_id).toBe(paintService.service_id);
     expect(await db1.prisma.configurationActivation.count({ where: { businessId: painting } })).toBe(3);
     const invalid = fixtureRows('painting', 'broken');
     invalid.Pricing![1]![7] = '=1+2';
@@ -453,9 +514,9 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(failed.version).toBeNull();
     expect((await config.activeKnowledge(painting)).id).toBe(initialId);
     const protections = await db1.prisma.$queryRawUnsafe<{ relrowsecurity: boolean }[]>(
-      "SELECT relrowsecurity FROM pg_class WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1) AND relname IN ('ImportBatch', 'ImportSource', 'ConfigurationVersion', 'ServiceProfile', 'KnowledgeEntry', 'ConfigurationActivation')", schema,
+      "SELECT relrowsecurity FROM pg_class WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1) AND relname IN ('ImportBatch', 'ImportSource', 'ConfigurationVersion', 'ServiceProfile', 'KnowledgeEntry', 'ConfigurationActivation', 'KnowledgeGap')", schema,
     );
-    expect(protections).toEqual(Array.from({ length: 6 }, () => ({ relrowsecurity: true })));
+    expect(protections).toEqual(Array.from({ length: 7 }, () => ({ relrowsecurity: true })));
   }, 30000);
 
   it('can activate an approved client workbook in live mode and blocks a distinct fixture', async () => {

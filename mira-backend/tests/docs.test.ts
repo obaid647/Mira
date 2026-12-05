@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { readFile } from 'node:fs/promises';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { createLogger } from '../src/utils/logger.js';
+import { retellArguments } from '../src/integrations/retell/retell.schemas.js';
 import { FakeCalendar, MemoryLock, MemoryStore, now, signedTool, testEnv } from './helpers.js';
 
 function setup(production = false) {
@@ -46,6 +48,7 @@ describe('Interactive API documentation', () => {
     expect(spec.servers).toEqual([{ url: '/', description: 'This backend' }]);
     expect(Object.keys(spec.paths)).toEqual(expect.arrayContaining([
       '/health', '/ready', '/api/retell/get-business-information', '/api/retell/get-services',
+      '/api/retell/get-service-details', '/api/retell/search-business-knowledge', '/api/retell/verify-service-area', '/api/retell/log-knowledge-gap',
       '/api/retell/check-availability', '/api/retell/create-appointment', '/api/retell/create-lead', '/api/webhooks/retell',
     ]));
     const verifyRefs = (value: unknown) => {
@@ -95,14 +98,19 @@ describe('Interactive API documentation', () => {
       const { name, args } = example(path);
       return signedTool(app, name, { ...args, ...overrides });
     };
-    for (const path of ['get-business-information', 'get-services', 'check-availability', 'create-appointment', 'create-lead']) {
+    for (const path of ['get-business-information', 'get-services', 'get-service-details', 'search-business-knowledge',
+      'verify-service-area', 'log-knowledge-gap', 'check-availability', 'create-appointment', 'create-lead']) {
       await request(app).post('/api/retell/' + path).set('x-api-key', env.API_KEY).send(example(path)).expect(401);
     }
     expect(store.leads.size).toBe(0);
     expect(calendar.inserts).toBe(0);
     await send('get-business-information').expect(200);
     const matched = await send('get-services', { service_query: 'pipe repair' }).expect(200);
-    const service_id = matched.body.service.id;
+    const service_id = matched.body.matches[0].service_id;
+    await send('get-service-details', { service_ids: [service_id] }).expect(200);
+    await send('search-business-knowledge').expect(200);
+    await send('verify-service-area', { service_ids: [service_id] }).expect(200);
+    await send('log-knowledge-gap').expect(200);
     const available = await send('check-availability', { service_id }).expect(200);
     expect(available.body.available_slots.length).toBeGreaterThan(0);
     const booking = { service_id, appointment_start: available.body.available_slots[0].start };
@@ -121,6 +129,27 @@ describe('Interactive API documentation', () => {
     const startup = spec.paths['/api/retell/get-business-information'].post.requestBody.content['application/json'].example;
     expect(startup.args).toEqual({});
     expect(JSON.stringify(spec)).not.toContain('demo-business');
+  });
+
+  it('keeps generated Retell definitions aligned with the signed API contract', async () => {
+    const { app } = setup();
+    const { body: spec } = await request(app).get('/openapi.json');
+    for (const name of Object.keys(retellArguments)) {
+      const operation = spec.paths['/api/retell/' + name.replaceAll('_', '-')].post;
+      const input = operation.requestBody.content['application/json'].schema.properties.args.$ref.split('/').at(-1);
+      const { properties, required, additionalProperties } = spec.components.schemas[input];
+      const definition = JSON.parse(await readFile(new URL('../docs/retell-functions/' + name + '.json', import.meta.url), 'utf8'));
+      expect(definition.required, name).toEqual(required);
+      expect(definition.additionalProperties, name).toEqual(additionalProperties);
+      const parameters = Object.fromEntries(Object.entries(definition.properties).map(([key, property]) => {
+        const { description: _description, ...schema } = property as Record<string, unknown>;
+        return [key, schema];
+      }));
+      const expected = name === 'create_appointment'
+        ? Object.fromEntries(Object.entries(properties).map(([key, property]) => [key, { type: (property as { type: string }).type }]))
+        : properties;
+      expect(parameters, name).toEqual(expected);
+    }
   });
 
 });
