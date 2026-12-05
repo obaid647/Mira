@@ -1,0 +1,44 @@
+{
+  "type": "object",
+  "properties": {
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+    },
+    "country": {
+      "type": "string",
+      "pattern": "^[A-Za-z]{2}$",
+      "description": "The two-letter country code for the service location."
+    },
+    "region": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "The state, province, or other region of the service location."
+    },
+    "city": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "The city or town of the service location."
+    },
+    "postal_code": {
+      "type": "string",
+      "maxLength": 24,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 -]*$",
+      "description": "The postal code of the service location. Do not include a street address."
+    }
+  },
+  "required": [
+    "service_ids",
+    "country"
+  ],
+  "additionalProperties": false
+}

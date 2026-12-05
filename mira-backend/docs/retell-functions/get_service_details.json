@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "properties": {
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+    },
+    "field": {
+      "type": "string",
+      "enum": [
+        "description",
+        "inclusions",
+        "exclusions",
+        "restrictions"
+      ],
+      "description": "Select the type of service detail needed. Omit to retrieve all approved detail fields."
+    }
+  },
+  "required": [
+    "service_ids"
+  ],
+  "additionalProperties": false
+}

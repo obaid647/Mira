@@ -3,7 +3,7 @@
   "properties": {
     "service_id": {
       "type": "string",
-      "description": "Copy the verified service ID from get_services."
+      "description": "Copy the service_id from a verified get_services match."
     },
     "customer_name": {
       "type": "string",

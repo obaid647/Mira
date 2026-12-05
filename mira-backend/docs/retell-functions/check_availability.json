@@ -5,7 +5,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "description": "Copy the verified service ID from get_services."
+      "description": "Copy the service_id from a verified get_services match."
     },
     "date": {
       "type": "string",

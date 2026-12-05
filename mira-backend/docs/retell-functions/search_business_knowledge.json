@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "properties": {
+    "question": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 1000,
+      "description": "A specific customer question about business policy. Ask separately about unrelated topics."
+    },
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+    }
+  },
+  "required": [
+    "question"
+  ],
+  "additionalProperties": false
+}
