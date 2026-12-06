@@ -32,6 +32,8 @@ import { ConfigurationService } from '../src/modules/configuration/configuration
 import { fixtureRows, makeWorkbook, makeKnowledge } from './fixtures/configuration.js';
 import { KnowledgeRepository } from '../src/modules/knowledge/knowledge.repository.js';
 import { verifyAreaToken } from '../src/modules/service-area/service-area.service.js';
+import { pricingRows } from './fixtures/pricing.js';
+import { estimateResponse, requirementsResponse } from '../src/modules/pricing/pricing.schema.js';
 
 describe('Real PostgreSQL migrations and concurrency', () => {
   let embedded: EmbeddedPostgres | undefined, admin: Pool | undefined;
@@ -65,7 +67,10 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await db1.prisma.service.createMany({ data: demoServices() });
   }, 90000);
   beforeEach(async () => {
-    await db1.prisma.$transaction([db1.prisma.smsNotification.deleteMany(), db1.prisma.callLog.deleteMany(), db1.prisma.webhookReceipt.deleteMany(), db1.prisma.lead.deleteMany(), db1.prisma.appointment.deleteMany(), db1.prisma.bookingAttempt.deleteMany(), db1.prisma.customer.deleteMany()]);
+    await db1.prisma.$transaction([db1.prisma.estimateLine.deleteMany(), db1.prisma.estimate.deleteMany(),
+      db1.prisma.pricingContext.deleteMany(), db1.prisma.smsNotification.deleteMany(), db1.prisma.callLog.deleteMany(),
+      db1.prisma.webhookReceipt.deleteMany(), db1.prisma.lead.deleteMany(), db1.prisma.appointment.deleteMany(),
+      db1.prisma.bookingAttempt.deleteMany(), db1.prisma.customer.deleteMany()]);
     await db1.prisma.googleOAuthState.deleteMany(); await db1.prisma.businessApiKey.deleteMany(); await db1.prisma.businessPhoneNumber.deleteMany();
     await db1.prisma.googleCalendarConnection.deleteMany({ where: { businessId: { not: 'demo-business' } } });
   });
@@ -412,7 +417,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const paintingInfo = await send(painting, 'get_business_information').expect(200);
     const bikeInfo = await send(bicycle, 'get_business_information').expect(200);
     expect(paintingInfo.body).toMatchObject({ timezone: 'America/Toronto',
-      capabilities: { direct_booking: false, lead_capture: true, estimates: false, knowledge_search: true, service_area_check: true } });
+      capabilities: { direct_booking: false, lead_capture: true, estimates: true, knowledge_search: true, service_area_check: true } });
     expect(bikeInfo.body).toMatchObject({ timezone: 'America/Vancouver',
       capabilities: { direct_booking: true, lead_capture: false, estimates: false, knowledge_search: true, service_area_check: false } });
     await send(painting, 'get_business_information', {}, { app: buildApp(db1, lock1, { ...env, CONFIGURATION_ENVIRONMENT: 'live' }) }).expect(503);
@@ -514,9 +519,9 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(failed.version).toBeNull();
     expect((await config.activeKnowledge(painting)).id).toBe(initialId);
     const protections = await db1.prisma.$queryRawUnsafe<{ relrowsecurity: boolean }[]>(
-      "SELECT relrowsecurity FROM pg_class WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1) AND relname IN ('ImportBatch', 'ImportSource', 'ConfigurationVersion', 'ServiceProfile', 'KnowledgeEntry', 'ConfigurationActivation', 'KnowledgeGap')", schema,
+      "SELECT relrowsecurity FROM pg_class WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1) AND relname IN ('ImportBatch', 'ImportSource', 'ConfigurationVersion', 'ServiceProfile', 'KnowledgeEntry', 'ConfigurationActivation', 'KnowledgeGap', 'PricingContext', 'PricingContextService', 'Estimate', 'EstimateLine')", schema,
     );
-    expect(protections).toEqual(Array.from({ length: 7 }, () => ({ relrowsecurity: true })));
+    expect(protections).toEqual(Array.from({ length: 11 }, () => ({ relrowsecurity: true })));
   }, 30000);
 
   it('can activate an approved client workbook in live mode and blocks a distinct fixture', async () => {
@@ -541,6 +546,228 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect((await service.activeKnowledge(businessId)).id).toBe(versionId);
   });
 
+  function pricingHarness() {
+    let clock = now();
+    const lock = new PostgresBookingLock(db1.lockPool, 2000);
+    const fixtureEnv = { ...testEnv(), AREA_TOKEN_SECRET: 'test-area-secret-for-estimate-verification' };
+    const fixtureDatabaseUrl = new URL(fixtureEnv.DATABASE_URL);
+    fixtureDatabaseUrl.searchParams.set('schema', schema);
+    fixtureEnv.DATABASE_URL = fixtureDatabaseUrl.toString();
+    const config = new ConfigurationService(db1.prisma, lock, 'sandbox');
+    const buildApp = (connection = db1, environment = fixtureEnv) => createApp({
+      env: environment, store: createStore(connection.prisma), db: connection.prisma,
+      lock: new PostgresBookingLock(connection.lockPool, 2000), calendar: new FakeCalendar(),
+      logger: createLogger('silent'), now: () => clock,
+    });
+    const app = buildApp();
+    const peer = buildApp(db2);
+    const send = (businessId: string, name: string, args: object = {}, overrides: { callId?: string; key?: string; app?: typeof app } = {}) =>
+      signedTool(overrides.app ?? app, name, args, { key: overrides.key ?? businessId,
+        call: { call_id: overrides.callId ?? businessId, agent_id: 'agent-' + businessId } });
+    const stage = async (businessId: string, rows: ReturnType<typeof pricingRows>) => {
+      const batch = await config.stage(businessId, 'operator-test', makeWorkbook(rows));
+      expect(batch).toMatchObject({ classification: 'FIXTURE', diagnostics: [] });
+      return batch;
+    };
+    const publish = async (businessId: string, batch: Awaited<ReturnType<typeof stage>>, previous: string | null = null) => {
+      const versionId = batch.version!.id;
+      await config.approve(businessId, versionId, 'operator-test', 'Fixture reviewer', 'test-evidence', batch.sources.map(source => source.sha256));
+      await config.activate(businessId, versionId, previous, 'operator-test', 'PUBLISH');
+      return versionId;
+    };
+    const setup = async (businessId: string, industry: 'painting' | 'bicycle', enabled = true) => {
+      await tenant(businessId);
+      await db1.prisma.businessApiKey.create({ data: { businessId, label: 'Test tools', kind: 'tools', secretHash: secretHash(businessId) } });
+      await send(businessId, 'get_business_information').expect(503);
+      const rows = pricingRows(industry, 'v1');
+      if (!enabled) rows['Business Info']!.find(([key]) => key === 'estimates_enabled')![1] = 'false';
+      const batch = await stage(businessId, rows);
+      await expect(config.activate(businessId, batch.version!.id, null, 'operator-test', 'PUBLISH'))
+        .rejects.toMatchObject({ code: 'CONFIGURATION_NOT_APPROVED' });
+      const versionId = await publish(businessId, batch);
+      const startup = (await send(businessId, 'get_business_information').expect(200)).body;
+      expect(startup.capabilities.estimates).toBe(enabled);
+      return versionId;
+    };
+    const match = async (businessId: string, query: string) => {
+      const { body } = await send(businessId, 'get_services', { service_query: query }).expect(200);
+      expect(body.status).toBe('supported');
+      return { service_query: query, service_ids: body.matches.map(({ service_id }: { service_id: string }) => service_id) as string[] };
+    };
+    const area = async (businessId: string, service_ids: string[], city = 'Example City', callId?: string) => {
+      const location = { country: 'CA', region: 'ON', city };
+      const { body } = await send(businessId, 'verify_service_area', { ...location, service_ids }, { callId }).expect(200);
+      expect(body.status).toBe('supported');
+      return { location, area_token: body.area_token as string };
+    };
+    const context = async (id: string, args: object) => {
+      const { body } = await send(id, 'get_pricing_requirements', args).expect(200);
+      const result = requirementsResponse.parse(body);
+      if (result.status !== 'requirements_available') throw new Error(JSON.stringify(result));
+      return result;
+    };
+    return { config, fixtureEnv, buildApp, peer, stage, publish, setup, send, match, area, context,
+      setClock: (value: Date) => { clock = value; } };
+  }
+
+  it('prices the full painting project, persists exact amounts and retries once across connections', async () => {
+    const h = pricingHarness(), paint = 'estimate-painting';
+    const versionId = await h.setup(paint, 'painting');
+    const walls = await h.match(paint, 'walls');
+    const cabinets = await h.match(paint, 'cupboards');
+    const combined = await h.match(paint, 'walls and cupboards');
+    const area = await h.area(paint, combined.service_ids);
+    const requirements = { ...combined, service_area: area };
+    const noArea = await h.send(paint, 'get_pricing_requirements', combined).expect(200);
+    expect(noArea.body.status).toBe('service_area_verification_required');
+    expect((await h.send(paint, 'get_pricing_requirements', { ...combined,
+      service_area: { location: { ...area.location, city: 'Unsupported City' } } }).expect(200)).body)
+      .toMatchObject({ status: 'manual_quote_required', reason: 'service_area_requires_staff_assessment' });
+    const wallArea = await h.area(paint, walls.service_ids);
+    expect((await h.send(paint, 'get_pricing_requirements', { ...requirements, service_area: wallArea }).expect(200)).body.status)
+      .toBe('service_area_verification_required');
+    expect((await h.send(paint, 'get_pricing_requirements', { ...requirements, service_query: 'walls or cupboards' }).expect(200)).body.status)
+      .toBe('ambiguous_service');
+    expect((await h.send(paint, 'get_pricing_requirements', { ...requirements, service_query: 'walls and deck work' }).expect(200)).body.status)
+      .toBe('unsupported_service');
+    const prepared = await h.context(paint, requirements);
+    expect(prepared).toMatchObject({ configuration_version: 'v1', publication_revision: 1, workbook_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(JSON.stringify(prepared)).not.toContain('99999');
+    expect(prepared.services.find(service => service.name === 'Cabinet Painting')?.fields).toMatchObject([
+      { field_id: 'door_count', unit: 'door', integer_only: true }, { field_id: 'drawer_count', unit: 'drawer', integer_only: true },
+    ]);
+    const [wallId] = walls.service_ids, [cabinetId] = cabinets.service_ids;
+    const args = { pricing_context_id: prepared.pricing_context_id, service_ids: combined.service_ids, service_area: area,
+      estimate_request_id: 'project-1', inputs: [{ service_id: wallId, fields: [{ field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' }] },
+        { service_id: cabinetId, fields: [{ field_id: 'door_count', value: '2', unit: 'door' }, { field_id: 'drawer_count', value: '3', unit: 'drawer' }] }],
+    };
+    expect((await h.send(paint, 'calculate_estimate', { ...args, inputs: args.inputs.slice(0, 1) }).expect(200)).body)
+      .toMatchObject({ status: 'missing_information', fields: [{ field_id: 'door_count', question: 'How many cabinet doors?' }, { field_id: 'drawer_count' }] });
+    await h.send(paint, 'calculate_estimate', { ...args, rate: '1' }).expect(400);
+    await h.send(paint, 'calculate_estimate', { ...args, total_low: '1' }).expect(400);
+    await h.send(paint, 'calculate_estimate', { ...args, tax_rate: '0' }).expect(400);
+    await h.send(paint, 'calculate_estimate', { ...args, inputs: [{ service_id: wallId, fields: [{ ...args.inputs[0]!.fields[0], discount: '100' }] }] }).expect(400);
+    const responses = await Promise.all([
+      h.send(paint, 'calculate_estimate', args).expect(200),
+      h.send(paint, 'calculate_estimate', { ...args, service_ids: [...args.service_ids].reverse(), inputs: [...args.inputs].reverse() }, { app: h.peer }).expect(200),
+    ]);
+    const estimate = estimateResponse.parse(responses[0]!.body);
+    expect(estimate).toMatchObject({ status: 'estimated', total_low: '974.00', total_high: '1660.00', currency: 'CAD',
+      tax_status: 'excluded', non_binding: true, requires_staff_review: true,
+      assumptions: expect.arrayContaining([expect.objectContaining({ field_id: 'prep', value: 'standard' })]) });
+    expect(responses[1]!.body).toEqual(responses[0]!.body);
+    const estimateId = responses[0]!.body.estimate_id as string;
+    expect(await db1.prisma.estimate.count({ where: { businessId: paint } })).toBe(1);
+    const saved = await db1.prisma.estimate.findUniqueOrThrow({ where: { id_businessId: { id: estimateId, businessId: paint } },
+      include: { lines: { orderBy: { rateId: 'asc' } }, context: { include: { call: true } } } });
+    expect(saved).toMatchObject({ versionId, publicationRevision: 1, context: { call: { retellCallId: paint } }, sources: {
+      workbook_sha256: prepared.workbook_sha256, rows: expect.arrayContaining([expect.objectContaining({ sheet: 'Service Areas', row: 2 })]),
+    } });
+    expect(saved.lines.map(line => [line.unit, String(line.quantity), String(line.amountLow), String(line.amountHigh)]))
+      .toEqual([['sq_ft_wall', '416', '624', '1040'], ['door', '2', '200', '350'], ['drawer', '3', '150', '270']]);
+    const changed = { ...args, inputs: [{ service_id: wallId, fields: [{ field_id: 'wall_area', value: '400', unit: 'sq_ft_wall' }] }, args.inputs[1]] };
+    await h.send(paint, 'calculate_estimate', changed).expect(409).expect(({ body }) => expect(body.error_code).toBe('IDEMPOTENCY_CONFLICT'));
+    await h.send(paint, 'calculate_estimate', { ...changed, estimate_request_id: 'corrected' }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ total_low: '950.00', total_high: '1620.00' }));
+    await h.send(paint, 'calculate_estimate', { ...args, service_ids: walls.service_ids, service_area: wallArea }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('stale_context'));
+    await h.send(paint, 'calculate_estimate', { ...args, service_area: await h.area(paint, args.service_ids, 'Other City') }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'stale_context', reason: 'service_location_changed' }));
+    const exterior = await h.match(paint, 'outside painting');
+    const exteriorArea = await h.area(paint, exterior.service_ids);
+    const exteriorContext = await h.context(paint, { ...exterior, service_area: exteriorArea });
+    await h.send(paint, 'calculate_estimate', {
+      pricing_context_id: exteriorContext.pricing_context_id, service_ids: exterior.service_ids, service_area: exteriorArea,
+      estimate_request_id: 'needs-staff', inputs: [{ service_id: exterior.service_ids[0], fields: [
+        { field_id: 'exterior_area', value: '100', unit: 'sq_ft_surface' }, { field_id: 'standard_scope', value: false },
+      ] }],
+    }).expect(200).expect(({ body }) => {
+      expect(body.status).toBe('manual_quote_required');
+      expect(body).not.toHaveProperty('total_low');
+    });
+  });
+
+  it('isolates signed scope, call context and estimates across tenants and enforces disabled and manual pricing', async () => {
+    const h = pricingHarness(), traffic = 'estimate-traffic', bicycle = 'estimate-bicycle', disabled = 'estimate-disabled';
+    await h.setup(traffic, 'painting'); await h.setup(bicycle, 'bicycle'); await h.setup(disabled, 'bicycle', false);
+    const walls = await h.match(traffic, 'walls');
+    const paintContext = await h.context(traffic, { ...walls, service_area: await h.area(traffic, walls.service_ids) });
+    const tune = await h.match(bicycle, 'bike tune-up');
+    const bikeContext = await h.context(bicycle, tune);
+    const noPrice = await h.match(disabled, 'bike tune-up');
+    const manualProject = await h.match(bicycle, 'cracked frame');
+    const disabledService = await h.match(bicycle, 'vintage restoration');
+    await h.send(disabled, 'get_pricing_requirements', noPrice).expect(200).expect(({ body }) => expect(body.status).toBe('estimates_disabled'));
+    await h.send(bicycle, 'get_pricing_requirements', disabledService).expect(200).expect(({ body }) => expect(body.status).toBe('estimates_disabled'));
+    await h.send(bicycle, 'get_pricing_requirements', manualProject).expect(200).expect(({ body }) => expect(body.status).toBe('manual_quote_required'));
+    await h.send(bicycle, 'get_pricing_requirements', { ...tune, service_ids: walls.service_ids }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('unsupported_service'));
+    await h.send(bicycle, 'get_pricing_requirements', tune, { key: traffic }).expect(401);
+    await request(h.buildApp()).post('/api/retell/calculate-estimate').set('x-api-key', bicycle).send({}).expect(401);
+    const args = { pricing_context_id: bikeContext.pricing_context_id, service_ids: tune.service_ids, estimate_request_id: 'quote',
+      inputs: [{ service_id: tune.service_ids[0], fields: [{ field_id: 'quantity', value: '1.5', unit: 'hour' }] }] };
+    await h.send(bicycle, 'get_business_information', {}, { callId: 'different-estimate-call' }).expect(200);
+    await h.send(bicycle, 'calculate_estimate', args, { callId: 'different-estimate-call' }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('stale_context'));
+    await h.send(bicycle, 'calculate_estimate', { ...args, pricing_context_id: paintContext.pricing_context_id }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('stale_context'));
+    const result = await h.send(bicycle, 'calculate_estimate', args).expect(200);
+    expect(result.body).toMatchObject({ status: 'estimated', total_low: '7650', total_high: '9150', currency: 'JPY', tax_status: 'included' });
+    expect(await db2.prisma.estimate.findUnique({ where: { id_businessId: { id: result.body.estimate_id, businessId: traffic } } })).toBeNull();
+    const bike = await db2.prisma.estimate.findUniqueOrThrow({ where: { id: result.body.estimate_id }, include: { lines: true } });
+    expect(bike.lines).toHaveLength(2);
+    expect(bike.lines.map(line => [line.unit, line.quantity?.toString()])).toEqual(expect.arrayContaining([['hour', '1.5'], [null, undefined]]));
+    const line = bike.lines[0]!;
+    await expect(db2.prisma.estimateLine.update({ where: { estimateId_serviceId_rateId: {
+      estimateId: line.estimateId, serviceId: line.serviceId, rateId: line.rateId,
+    } }, data: { serviceId: walls.service_ids[0] } })).rejects.toMatchObject({ code: 'P2003' });
+    await h.send(bicycle, 'calculate_estimate', args,
+      { app: h.buildApp(db1, { ...h.fixtureEnv, CONFIGURATION_ENVIRONMENT: 'live' }) }).expect(503);
+  });
+
+  it('rolls back a failed write, rejects expired and republished contexts, and preserves historical estimates', async () => {
+    const h = pricingHarness(), paint = 'estimate-publication';
+    const original = await h.setup(paint, 'painting');
+    const scope = await h.match(paint, 'walls');
+    const area = await h.area(paint, scope.service_ids);
+    const prepared = await h.context(paint, { ...scope, service_area: area });
+    const args = { pricing_context_id: prepared.pricing_context_id, service_ids: scope.service_ids, service_area: area,
+      estimate_request_id: 'historical-quote', inputs: [{ service_id: scope.service_ids[0],
+        fields: [{ field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' }] }] };
+    await admin!.query(`ALTER TABLE "${schema}"."EstimateLine" ADD CONSTRAINT "test_fail_price_write" CHECK ("rateId" <> 'R001') NOT VALID`);
+    try {
+      await h.send(paint, 'calculate_estimate', args).expect(500);
+      expect(await db1.prisma.estimate.count({ where: { businessId: paint } })).toBe(0);
+    } finally {
+      await admin!.query(`ALTER TABLE "${schema}"."EstimateLine" DROP CONSTRAINT "test_fail_price_write"`);
+    }
+    const historical = await h.send(paint, 'calculate_estimate', args).expect(200);
+    expect(historical.body).toMatchObject({ status: 'estimated', total_low: '624.00', total_high: '1040.00' });
+    h.setClock(new Date(now().getTime() + 5 * 60_000));
+    await h.send(paint, 'calculate_estimate', args).expect(200).expect(({ body }) => expect(body.status).toBe('stale_context'));
+    const newArea = await h.area(paint, scope.service_ids);
+    const current = await h.context(paint, { ...scope, service_area: newArea });
+    const old = { ...args, service_area: newArea, pricing_context_id: current.pricing_context_id, estimate_request_id: 'old-context' };
+    const update = await h.stage(paint, pricingRows('painting', 'v2', '2.00'));
+    const newer = await h.publish(paint, update, original);
+    await h.send(paint, 'calculate_estimate', old).expect(409);
+    await h.send(paint, 'get_business_information').expect(200);
+    await h.send(paint, 'calculate_estimate', old).expect(200).expect(({ body }) => expect(body.status).toBe('stale_context'));
+    const revisedArea = await h.area(paint, scope.service_ids);
+    const revised = await h.context(paint, { ...scope, service_area: revisedArea });
+    await h.send(paint, 'calculate_estimate', { ...old, service_area: revisedArea, pricing_context_id: revised.pricing_context_id }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ total_low: '832.00', publication_revision: 2 }));
+    await h.config.activate(paint, original, newer, 'operator-test', 'ROLLBACK');
+    await h.send(paint, 'get_business_information').expect(200);
+    await h.send(paint, 'calculate_estimate', old).expect(200).expect(({ body }) => expect(body).toMatchObject({
+      status: 'stale_context', configuration_version_id: original, publication_revision: 3,
+    }));
+    const persisted = await db2.prisma.estimate.findUniqueOrThrow({ where: { id: historical.body.estimate_id }, include: { lines: true } });
+    expect(persisted).toMatchObject({ versionId: original, publicationRevision: 1 });
+    expect(persisted.totalLow.toString()).toBe('624');
+    expect(persisted.lines[0]?.lowRate.toString()).toBe('1.5');
+  });
+
   it('upgrades populated legacy tables without changing bookings and rejects duplicate calendar assignments', async () => {
     const legacySchema = 'mira_legacy_' + randomUUID().replaceAll('-', ''), client = await admin!.connect();
     try {
@@ -558,6 +785,9 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       await client.query(`INSERT INTO "CallLog" ("id","businessId","retellCallId","callStatus") VALUES ('call','legacy','retell-call','ended')`);
       await client.query(`INSERT INTO "WebhookReceipt" ("id","event","retellCallId") VALUES ('receipt','call_ended','retell-call')`);
       await client.query(migration);
+      for (const phase of ['202612040001_configuration', '202612040002_verified_knowledge', '202612050001_pricing']) {
+        await client.query(await readFile(resolve('prisma/migrations', phase, 'migration.sql'), 'utf8'));
+      }
       expect((await client.query(`SELECT "googleCalendarEventId","bookingRequestId" FROM "Appointment"`)).rows).toEqual([{ googleCalendarEventId: 'original-event', bookingRequestId: 'request' }]);
       expect((await client.query(`SELECT "selectedCalendarId","status","encryptedToken" FROM "GoogleCalendarConnection"`)).rows).toEqual([{ selectedCalendarId: 'original-calendar', status: 'DISCONNECTED', encryptedToken: null }]);
       expect((await client.query(`SELECT "businessId" FROM "WebhookReceipt"`)).rows[0].businessId).toBe('legacy');

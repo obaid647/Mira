@@ -1,0 +1,138 @@
+{
+  "type": "object",
+  "properties": {
+    "pricing_context_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the unexpired ID from get_pricing_requirements for this exact scope. Refresh it if scope, location, or publication changes."
+    },
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+    },
+    "estimate_request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Use one stable identifier for this calculation. Reuse it and all arguments on retry. Start a new identifier after corrections or a scope or location change."
+    },
+    "inputs": {
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "service_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "fields": {
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Copy the caller value. Send decimals as plain strings, booleans as booleans, and explicitly unknown values as null."
+                },
+                "unit": {
+                  "description": "For a quantity, copy the configured unit only if it matches the caller’s measurement.",
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
+                }
+              },
+              "required": [
+                "field_id",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "service_id",
+          "fields"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Send only caller-provided answers using approved field IDs and units. Use decimal strings for quantities, boolean literals for yes or no, and null for explicitly unknown values. The backend calculates all prices."
+    },
+    "service_area": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "object",
+          "properties": {
+            "country": {
+              "type": "string",
+              "pattern": "^[A-Za-z]{2}$"
+            },
+            "region": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "city": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "postal_code": {
+              "type": "string",
+              "maxLength": 24,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9 -]*$"
+            }
+          },
+          "required": [
+            "country"
+          ],
+          "additionalProperties": false
+        },
+        "area_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "location"
+      ],
+      "additionalProperties": false,
+      "description": "If required, copy the successful verify_service_area token and the exact confirmed location for the complete project scope."
+    }
+  },
+  "required": [
+    "pricing_context_id",
+    "service_ids",
+    "estimate_request_id",
+    "inputs"
+  ],
+  "additionalProperties": false,
+  "description": "Calculate a preliminary, non-binding range based on supplied details. If estimated, read the tax status and assumptions and say that the range may change and requires staff review before an official quote."
+}

@@ -1,0 +1,71 @@
+{
+  "type": "object",
+  "properties": {
+    "service_query": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 500,
+      "description": "Copy the complete service query already verified by get_services."
+    },
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+    },
+    "service_area": {
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "object",
+          "properties": {
+            "country": {
+              "type": "string",
+              "pattern": "^[A-Za-z]{2}$"
+            },
+            "region": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "city": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "postal_code": {
+              "type": "string",
+              "maxLength": 24,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9 -]*$"
+            }
+          },
+          "required": [
+            "country"
+          ],
+          "additionalProperties": false
+        },
+        "area_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "location"
+      ],
+      "additionalProperties": false,
+      "description": "If required, copy the successful verify_service_area token and the exact confirmed location for the complete project scope."
+    }
+  },
+  "required": [
+    "service_query",
+    "service_ids"
+  ],
+  "additionalProperties": false,
+  "description": "Get questions and approved input rules for the complete supported get_services scope, then set up a short-lived pricing context."
+}

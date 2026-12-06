@@ -49,6 +49,7 @@ describe('Interactive API documentation', () => {
     expect(Object.keys(spec.paths)).toEqual(expect.arrayContaining([
       '/health', '/ready', '/api/retell/get-business-information', '/api/retell/get-services',
       '/api/retell/get-service-details', '/api/retell/search-business-knowledge', '/api/retell/verify-service-area', '/api/retell/log-knowledge-gap',
+      '/api/retell/get-pricing-requirements', '/api/retell/calculate-estimate',
       '/api/retell/check-availability', '/api/retell/create-appointment', '/api/retell/create-lead', '/api/webhooks/retell',
     ]));
     const verifyRefs = (value: unknown) => {
@@ -87,6 +88,8 @@ describe('Interactive API documentation', () => {
     expect(schemas.BookingInput.properties.appointment_start.format).toBe('date-time');
     expect(schemas.AvailabilityInput.properties.period).toMatchObject({ enum: ['morning', 'afternoon', 'evening', 'any'], default: 'any' });
     expect(schemas.LeadInput.required).not.toContain('caller_number');
+    expect(schemas.CalculateEstimateInput.additionalProperties).toBe(false);
+    expect(schemas.CalculateEstimateInput.properties.inputs.items.properties.fields.items.additionalProperties).toBe(false);
     expect(schemas.LeadInput.properties.urgency.default).toBe('unknown');
   });
 
@@ -99,7 +102,7 @@ describe('Interactive API documentation', () => {
       return signedTool(app, name, { ...args, ...overrides });
     };
     for (const path of ['get-business-information', 'get-services', 'get-service-details', 'search-business-knowledge',
-      'verify-service-area', 'log-knowledge-gap', 'check-availability', 'create-appointment', 'create-lead']) {
+      'verify-service-area', 'log-knowledge-gap', 'get-pricing-requirements', 'calculate-estimate', 'check-availability', 'create-appointment', 'create-lead']) {
       await request(app).post('/api/retell/' + path).set('x-api-key', env.API_KEY).send(example(path)).expect(401);
     }
     expect(store.leads.size).toBe(0);

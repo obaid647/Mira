@@ -11,8 +11,11 @@ import { logKnowledgeGap, searchBusinessKnowledge } from '../../modules/knowledg
 import { verifyServiceArea } from '../../modules/service-area/service-area.service.js';
 import { contextRequired, requirePublication } from '../../modules/configuration/configuration.policy.js';
 import { createLead } from '../../modules/leads/lead.service.js';
+import type { PricingService } from '../../modules/pricing/pricing.service.js';
+import { AppError } from '../../utils/errors.js';
 
-export function retellRoutes(env: Env, store: Store, availability: AvailabilityService, appointments: AppointmentService, lock: BookingLock, now: () => Date) {
+export function retellRoutes(env: Env, store: Store, availability: AvailabilityService, appointments: AppointmentService,
+  lock: BookingLock, now: () => Date, pricing?: PricingService) {
   const router = Router();
   router.use(authenticate(env, store));
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
@@ -23,7 +26,7 @@ export function retellRoutes(env: Env, store: Store, availability: AvailabilityS
   router.post('/get-business-information', async (req, res) => {
     const { args, context, business } = await adaptFunction(req, 'get_business_information', env, store);
     const { fact } = args;
-    const information = fact ? businessFact(business, fact) : await businessInformation(store, business, now, env.AREA_TOKEN_SECRET);
+    const information = fact ? businessFact(business, fact) : await businessInformation(store, business, now, env.AREA_TOKEN_SECRET, !!pricing);
     if (!fact) await store.callContext(business.id, context, true);
     await assertCurrent(business);
     res.json(information);
@@ -61,6 +64,16 @@ export function retellRoutes(env: Env, store: Store, availability: AvailabilityS
       return logKnowledgeGap(store, business, context, args);
     });
     res.json(result);
+  });
+  router.post('/get-pricing-requirements', async (req, res) => {
+    const { args, context, business } = await adaptFunction(req, 'get_pricing_requirements', env, store);
+    if (!pricing) throw new AppError('PRICING_UNAVAILABLE', 'Pricing is temporarily unavailable.', 503);
+    res.json(await pricing.requirements(business, context, args));
+  });
+  router.post('/calculate-estimate', async (req, res) => {
+    const { args, context, business } = await adaptFunction(req, 'calculate_estimate', env, store);
+    if (!pricing) throw new AppError('PRICING_UNAVAILABLE', 'Pricing is temporarily unavailable.', 503);
+    res.json(await pricing.estimate(business, context, args));
   });
   router.post('/check-availability', async (req, res) => {
     const { args, context, business } = await adaptFunction(req, 'check_availability', env, store);

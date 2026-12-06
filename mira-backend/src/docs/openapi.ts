@@ -7,6 +7,7 @@ import { webhookPayloadSchema } from '../modules/calls/call.webhook.js';
 import { managementPaths, managementSchemas } from './management.openapi.js';
 import { businessFacts } from '../modules/businesses/business.service.js';
 import { serviceDetailFields } from '../modules/services/service.service.js';
+import { estimateResponse, requirementsResponse } from '../modules/pricing/pricing.schema.js';
 
 const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
 const jsonResponse = (name: string, description: string) => ({
@@ -49,7 +50,7 @@ export function createOpenApiDocument(now: Date) {
     ...errors,
     '404': jsonResponse('Error', 'BUSINESS_NOT_FOUND or SERVICE_NOT_FOUND.'),
     '409': jsonResponse('Error', 'BUSINESS_CONTEXT_REQUIRED or CAPABILITY_UNAVAILABLE. Scheduling or idempotency conflicts can also return 409.'),
-    '503': jsonResponse('Error', 'BUSINESS_CONFIGURATION_UNPUBLISHED, BUSINESS_CONFIGURATION_ERROR, CALENDAR_UNAVAILABLE, or BOOKING_RECONCILIATION_REQUIRED.'),
+    '503': jsonResponse('Error', 'Business configuration, pricing or calendar is unavailable, or booking reconciliation is required.'),
   };
   const callExample = { call_id: 'REPLACE_WITH_CALL_ID', agent_id: 'REPLACE_WITH_AGENT_ID', call_type: 'web_call' };
   const functionOperation = (name: RetellFunction, summary: string, schema: string, response: string, args: object, description: string) => ({
@@ -64,11 +65,11 @@ export function createOpenApiDocument(now: Date) {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Mira API', version: '0.3.0',
+      title: 'Mira API', version: '0.4.0',
       description: [
         'Retell functions require a tenant tools key and a fresh Retell signature over the exact request body. The backend resolves the tenant from the signed agent and called number. Start with get_business_information.',
         'Use IDs from verified service matches. Copy the returned slot start into the appointment request.',
-        '**Creating appointments and leads performs real writes.** The backend assigns booking request IDs. Use a stable lead_request_id and the same arguments for retries. Agreed booking confirmation SMS is dispatched after the call.',
+        '**Calculating an estimate and creating appointments or leads perform real writes.** Reuse the same estimate_request_id or lead_request_id and arguments on retry. The backend assigns booking request IDs. Agreed booking confirmation SMS is dispatched after the call.',
       ].join('\n\n'),
     },
     servers: [{ url: '/', description: 'This backend' }],
@@ -99,6 +100,13 @@ export function createOpenApiDocument(now: Date) {
         { service_ids: ['REPLACE_WITH_VERIFIED_SERVICE_ID'], country: 'CA', city: 'Example City' }, 'Applies published location rules and issues a five-minute area token for supported scope.') },
       '/api/retell/log-knowledge-gap': { post: functionOperation('log_knowledge_gap', 'Record an unanswered question', 'KnowledgeGapInput', 'KnowledgeGap',
         { question_summary: 'Which payment methods do you accept?', reason: 'missing' }, 'Stores a sanitized summary for operator review. Retries are deduplicated.') },
+      '/api/retell/get-pricing-requirements': { post: functionOperation('get_pricing_requirements', 'Get approved pricing requirements',
+        'PricingRequirementsInput', 'PricingRequirements', { service_query: 'service requested by the caller', service_ids: ['VERIFIED_SERVICE_ID'] },
+        'Use the complete supported scope returned by get_services. Collect the approved fields using the returned questions and units. A context is issued only when the entire scope is eligible.') },
+      '/api/retell/calculate-estimate': { post: functionOperation('calculate_estimate', 'Calculate a preliminary, non-binding estimate',
+        'CalculateEstimateInput', 'Estimate', { pricing_context_id: '00000000-0000-4000-8000-000000000001', service_ids: ['VERIFIED_SERVICE_ID'],
+          estimate_request_id: 'estimate:1', inputs: [{ service_id: 'VERIFIED_SERVICE_ID', fields: [{ field_id: 'quantity', value: '1.5', unit: 'hour' }] }] },
+        'Only an estimated status includes a range. State its tax status and assumptions. Every range is preliminary, based on details supplied, subject to change and requires staff review before becoming an official quote. Reuse the request ID and arguments for a retry.') },
       '/api/retell/check-availability': { post: functionOperation('check_availability', 'Find available appointment slots', 'AvailabilityInput', 'Availability',
         { service_id: 'REPLACE_WITH_VERIFIED_SERVICE_ID', date: exampleDay.toISODate(), period: 'morning' },
         'Returns up to three available slots for approved direct-booking services.') },
@@ -131,6 +139,9 @@ export function createOpenApiDocument(now: Date) {
         BusinessInput: inputSchema(retellArguments.get_business_information), ServiceInput: inputSchema(retellArguments.get_services),
         ServiceDetailsInput: inputSchema(retellArguments.get_service_details), KnowledgeSearchInput: inputSchema(retellArguments.search_business_knowledge),
         ServiceAreaInput: inputSchema(retellArguments.verify_service_area), KnowledgeGapInput: inputSchema(retellArguments.log_knowledge_gap),
+        PricingRequirementsInput: inputSchema(retellArguments.get_pricing_requirements),
+        CalculateEstimateInput: inputSchema(retellArguments.calculate_estimate),
+        PricingRequirements: inputSchema(requirementsResponse), Estimate: inputSchema(estimateResponse),
         AvailabilityInput: inputSchema(retellArguments.check_availability), BookingInput: inputSchema(retellArguments.create_appointment),
         LeadInput: inputSchema(retellArguments.create_lead), RetellCall: inputSchema(callSchema), WebhookInput: inputSchema(webhookPayloadSchema),
         Health: inputSchema(z.object({ success, status: z.literal('ok') })),
@@ -140,7 +151,7 @@ export function createOpenApiDocument(now: Date) {
           marketing_email: z.string().nullable(), timezone: z.string(), operating_hours: hoursSchema,
           service_area: z.array(z.string()), current_local_time: z.iso.datetime({ offset: true }),
           capabilities: z.object({
-            direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.literal(false), knowledge_search: z.boolean(),
+            direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.boolean(), knowledge_search: z.boolean(),
             customer_verification: z.literal(false), transfer: z.literal(false), reminders: z.literal(false), service_area_check: z.boolean(),
           }),
           sources: workbookSources,

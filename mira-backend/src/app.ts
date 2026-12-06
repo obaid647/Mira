@@ -20,6 +20,8 @@ import { operatorRoutes } from './modules/businesses/operator.routes.js';
 import { GoogleConnectionService } from './integrations/google-calendar/oauth.service.js';
 import { OfficialGoogleOAuth, type GoogleOAuthProvider } from './integrations/google-calendar/oauth.provider.js';
 import { googleConnectionRoutes, googleCallbackQuery } from './integrations/google-calendar/oauth.routes.js';
+import { PricingRepository } from './modules/pricing/pricing.repository.js';
+import { PricingService } from './modules/pricing/pricing.service.js';
 export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications; db?: PrismaClient; googleOAuth?: GoogleOAuthProvider }
 export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications, db, googleOAuth }: AppDependencies) {
   const app = express();
@@ -41,7 +43,9 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
     res.json({ success: true, status: 'ready' });
   });
   const bookingNotifications = env.SMS_ENABLED ? notifications : undefined;
-  app.use('/api/retell', retellRoutes(env, store, new AvailabilityService(store, calendar, now), new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now));
+  const pricing = db ? new PricingService(store, new PricingRepository(db, env.DATABASE_URL), lock, now, env.AREA_TOKEN_SECRET) : undefined;
+  app.use('/api/retell', retellRoutes(env, store, new AvailabilityService(store, calendar, now),
+    new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now, pricing));
   app.post('/api/webhooks/retell', async (req, res) => {
     await verifySignature(req, env);
     await handleWebhook(store, req.body, env);
