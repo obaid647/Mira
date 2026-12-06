@@ -41,7 +41,11 @@ export async function verifyService(store: Store, business: Business | string, q
   const b = typeof business === 'string' ? await requireBusiness(store, business) : business;
   const metadata = publicationMetadata(b);
   const catalogue = await store.services(b.id, metadata.configuration_version_id);
-  if (!catalogue.length) return { ...metadata, status: 'unavailable' as const, matches: [], candidates: [], unresolved: [] };
+  return { ...metadata, ...verifyServiceMatches(query, catalogue) };
+}
+
+export function verifyServiceMatches(query: string, catalogue: Service[]) {
+  if (!catalogue.length) return { status: 'unavailable' as const, matches: [], candidates: [], unresolved: [] };
   const request = matchServiceRequests(query, catalogue);
   const matches = new Map<string, ReturnType<typeof serviceSummary>>();
   const candidates = new Map<string, { service_id: string; name: string; offered: boolean }>();
@@ -60,7 +64,7 @@ export async function verifyService(store: Store, business: Business | string, q
   }
   const status = unresolved.some(part => part.reason === 'ambiguous') ? 'ambiguous'
     : matches.size ? unresolved.length ? 'partial' : 'supported' : 'unsupported';
-  return { ...metadata, status, matches: [...matches.values()], candidates: [...candidates.values()], unresolved };
+  return { status, matches: [...matches.values()], candidates: [...candidates.values()], unresolved };
 }
 
 export async function serviceDetails(store: Store, business: Business, ids: readonly string[], field?: ServiceDetailField) {

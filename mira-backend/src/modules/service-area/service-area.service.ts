@@ -24,13 +24,17 @@ function issueAreaToken(secret: string, binding: AreaBinding, now: Date) {
     expires_at: new Date(expires).toISOString() };
 }
 
-export function verifyAreaToken(token: string, secret: string, binding: AreaBinding, now: Date) {
+export function verifiedAreaExpiry(token: string, secret: string, binding: AreaBinding, now: Date) {
   const match = /^v1\.(\d{13})\.([A-Za-z0-9_-]{43})$/.exec(token);
-  if (!match) return false;
+  if (!match) return null;
   const expires = Number(match[1]);
   const actual = Buffer.from(match[2]!, 'base64url');
   return expires > now.getTime() && actual.toString('base64url') === match[2]
-    && timingSafeEqual(actual, areaMac(secret, binding, expires));
+    && timingSafeEqual(actual, areaMac(secret, binding, expires)) ? expires : null;
+}
+
+export function verifyAreaToken(token: string, secret: string, binding: AreaBinding, now: Date) {
+  return verifiedAreaExpiry(token, secret, binding, now) !== null;
 }
 
 export async function verifyServiceArea(store: Store, business: Business, context: CallContext,
