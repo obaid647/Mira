@@ -109,13 +109,15 @@ const info = z.object({
   booking_notice_minutes: whole(0, 525600).optional().transform(v => v ?? 120),
   slot_interval_minutes: whole(1, 1440).optional().transform(v => v ?? 15),
   estimate_tax_policy: z.enum(['included', 'excluded']).optional(),
+  estimate_tax_rate_percent: decimal.refine(value => exact(value) <= exact('100'), 'Use a tax percentage from 0 to 100.').optional(),
+  estimate_rounding: z.literal('project_half_up').optional(),
   minimum_project_charge: decimal.optional(),
 }).strict();
 
 const service = z.object({
   service_id: id, service_name: text(200), aliases: list(text(200)), description: text(2000),
   offered: bool, inclusions: text(2000).optional(), exclusions: text(2000).optional(), restrictions: text(2000).optional(),
-  manual_quote_required: bool, appointment_type_ids: list(id), emergency_eligible: flag,
+  manual_quote_required: bool, estimates_enabled: bool.optional(), appointment_type_ids: list(id), emergency_eligible: flag,
 }).strict();
 const rate = z.object({
   rate_id: id, service_id: id, component_key: id, component: text(200), pricing_method: z.enum(['flat', 'per_unit', 'hourly']),
@@ -126,6 +128,7 @@ const quoteInput = z.object({
   service_id: id, field_id: id, label: text(200), input_type: z.enum(['number', 'integer', 'boolean', 'enum']),
   unit: id.optional(), required: bool, allowed_values: list(text(200)), approved_default: text(200).optional(),
   validation_min: decimal.optional(), validation_max: decimal.optional(), question: text(1000),
+  required_value_for_estimate: text(200).optional(), nonzero_group: id.optional(),
 }).strict();
 const adjustment = z.object({
   adjustment_id: id, service_id: id, trigger_field_id: id, operator: z.literal('eq'), trigger_value: text(200),
@@ -164,7 +167,8 @@ export interface ImportedConfiguration {
 const optionalHeaders = new Set([
   'aliases', 'inclusions', 'exclusions', 'restrictions', 'appointment_type_ids', 'emergency_eligible',
   'quantity_field_id', 'unit', 'effective_to', 'materials_included', 'notes', 'allowed_values',
-  'approved_default', 'validation_min', 'validation_max', 'calendar_ref', 'fee_policy', 'opens_local',
+  'approved_default', 'validation_min', 'validation_max', 'required_value_for_estimate', 'nonzero_group',
+  'estimates_enabled', 'calendar_ref', 'fee_policy', 'opens_local',
   'closes_local', 'region', 'city', 'postal_prefix', 'service_ids',
 ]);
 function table<T extends z.ZodRawShape>(sheets: Map<string, SourceRow[]>, source: string, schema: z.ZodObject<T>, diagnostics: ImportDiagnostic[]) {
@@ -236,7 +240,7 @@ function indexed<T extends { sourceRow: number }>(rows: T[], key: (row: T) => st
   return result;
 }
 
-function validInputValue(input: z.output<typeof quoteInput>, value: string) {
+export function validInputValue(input: z.output<typeof quoteInput>, value: string) {
   if (input.input_type === 'enum') return input.allowed_values.includes(value);
   if (input.input_type === 'boolean') return value === 'true' || value === 'false';
   if (!decimal.safeParse(value).success || (input.input_type === 'integer' && !/^\d+$/.test(value))) return false;
@@ -305,6 +309,7 @@ export function validateWorkbook(input: ReturnType<typeof readWorkbook>) {
       if (!previous.effective_to || previous.effective_to > current.effective_from) issue('Pricing', current.sourceRow, 'Effective dates overlap for the same component.');
     }
   }
+  const nonzeroGroups = new Map<string, typeof quoteInputs>();
   for (const row of quoteInputs) {
     if (!serviceIds.has(row.service_id)) issue('Quote Inputs', row.sourceRow, 'Unknown service.');
     const numeric = row.input_type === 'number' || row.input_type === 'integer';
@@ -315,12 +320,31 @@ export function validateWorkbook(input: ReturnType<typeof readWorkbook>) {
       issue('Quote Inputs', row.sourceRow, 'Only enum inputs require a unique list of allowed values.');
     }
     if (row.approved_default !== undefined && !validInputValue(row, row.approved_default)) issue('Quote Inputs', row.sourceRow, 'Default does not meet the input rules.');
+    if (row.required_value_for_estimate !== undefined && (!row.required || row.approved_default !== undefined
+      || !validInputValue(row, row.required_value_for_estimate))) {
+      issue('Quote Inputs', row.sourceRow, 'An eligibility answer must be required, valid, and supplied by the caller.');
+    }
+    if (row.nonzero_group) {
+      const key = row.service_id + '/' + row.nonzero_group;
+      const group = nonzeroGroups.get(key) ?? [];
+      group.push(row);
+      nonzeroGroups.set(key, group);
+      if (!numeric || !row.required) issue('Quote Inputs', row.sourceRow, 'A nonzero group needs required numeric fields.');
+    }
+  }
+  for (const group of nonzeroGroups.values()) {
+    if (group.length < 2 || group.every(row => row.validation_max !== undefined && exact(row.validation_max) === 0n)) {
+      issue('Quote Inputs', group[0]?.sourceRow, 'A nonzero group needs distinct fields with at least one permitted positive value.');
+    }
   }
   const adjustmentsByRate = new Map<string, typeof adjustments>();
   for (const row of adjustments) {
     const field = inputs.get(row.service_id + '/' + row.trigger_field_id);
     if (!field || !validInputValue(field, row.trigger_value)) issue('Adjustments', row.sourceRow, 'Invalid trigger field or value.');
     if (exact(row.low_value) > exact(row.high_value)) issue('Adjustments', row.sourceRow, 'Low adjustment exceeds high adjustment.');
+    if (row.adjustment_type === 'percent' && exact(row.low_value) < exact('-100')) {
+      issue('Adjustments', row.sourceRow, 'A percentage adjustment cannot reduce a component by more than 100%.');
+    }
     if (!row.applies_to_rate_ids.length || new Set(row.applies_to_rate_ids).size !== row.applies_to_rate_ids.length) issue('Adjustments', row.sourceRow, 'List at least one distinct target rate.');
     for (const rateId of row.applies_to_rate_ids) {
       if (ratesById.get(rateId)?.service_id !== row.service_id) issue('Adjustments', row.sourceRow, 'Target rate must belong to the same service.');
@@ -379,9 +403,12 @@ export function validateWorkbook(input: ReturnType<typeof readWorkbook>) {
   }
   if (business?.direct_booking_enabled && !Object.values(operatingHours).some(windows => windows.length)) issue('Business Hours', undefined, 'Direct booking requires operating hours.');
   if (business?.estimates_enabled) {
-    if (!business.estimate_tax_policy || business.minimum_project_charge === undefined) issue('Business Info', undefined, 'Estimates require an approved tax treatment and minimum charge, including explicit zero.');
+    if (!business.estimate_tax_policy || business.estimate_tax_rate_percent === undefined
+      || !business.estimate_rounding || business.minimum_project_charge === undefined) {
+      issue('Business Info', undefined, 'Estimates require approved tax treatment, tax percentage, rounding, and minimum charge. Enter zero explicitly.');
+    }
     const rated = new Set(rates.map(row => row.service_id));
-    for (const row of services) if (row.offered && !row.manual_quote_required && !rated.has(row.service_id)) issue('Pricing', undefined, 'An offered automatic-estimate service has no rates.');
+    for (const row of services) if (row.offered && row.estimates_enabled !== false && !row.manual_quote_required && !rated.has(row.service_id)) issue('Pricing', undefined, 'An offered automatic-estimate service has no rates.');
   }
   const configuration: ImportedConfiguration | undefined = business && { business, operatingHours, rates, quoteInputs, adjustments, appointmentTypes, areas, hourRows };
   return { configuration, services, diagnostics };

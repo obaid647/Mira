@@ -22,7 +22,8 @@ export function profileService(businessId: string, id: string, profile: ProfileD
   return { id, businessId, name: profile.service_name, description: profile.description, aliases: profile.aliases,
     active: profile.offered, emergencyEligible: profile.emergency_eligible, durationMinutes: profile.booking?.durationMinutes ?? null,
     bookingPolicy: profile.booking, profile: { externalId: profile.service_id, sourceRow,
-      inclusions: profile.inclusions, exclusions: profile.exclusions, restrictions: profile.restrictions } };
+      inclusions: profile.inclusions, exclusions: profile.exclusions, restrictions: profile.restrictions,
+      estimatesEnabled: profile.estimates_enabled, manualQuoteRequired: profile.manual_quote_required } };
 }
 
 export function requireCurrentConfiguration(business: Business, versionId: string | undefined, revision?: number) {

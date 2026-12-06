@@ -46,7 +46,8 @@ export function fixtureRows(industry: 'painting' | 'bicycle', version: string, r
       ['public_phone', '+15195550100'], ['public_email', 'info@example.test'], ['public_address', '123 Illustration Street'],
       ['timezone', painting ? 'America/Toronto' : 'America/Vancouver'], ['currency', 'CAD'], ['estimates_enabled', String(painting)],
       ['direct_booking_enabled', String(!painting)], ['lead_capture_enabled', String(painting)], ['booking_notice_minutes', '0'],
-      ...(painting ? [['estimate_tax_policy', 'excluded'], ['minimum_project_charge', '0']] : []),
+      ...(painting ? [['estimate_tax_policy', 'excluded'], ['minimum_project_charge', '0'],
+        ['estimate_tax_rate_percent', '0'], ['estimate_rounding', 'project_half_up']] : []),
     ],
     Services: [
       ['service_id', 'service_name', 'description', 'aliases', 'offered', 'manual_quote_required', 'appointment_type_ids', 'inclusions'],

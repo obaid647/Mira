@@ -3,10 +3,12 @@ import type { Business } from '../../types/domain.js';
 import { businessConfigSchema } from './business.schema.js';
 import { AppError } from '../../utils/errors.js';
 import type { ImportedConfiguration } from '../configuration/workbook.js';
+import { publishedPricing } from '../pricing/pricing.policy.js';
 
 const businessRelations = {
   googleConnection: { select: { googleSubject: true, selectedCalendarId: true, status: true } },
-  activeConfiguration: { select: { id: true, knowledgeLabel: true, approvedAt: true, configuration: true, batch: { select: { classification: true } } } },
+  activeConfiguration: { select: { id: true, label: true, knowledgeLabel: true, approvedAt: true, configuration: true,
+    batch: { select: { classification: true, sources: { where: { kind: 'WORKBOOK' }, select: { sha256: true } } } } } },
 } satisfies Prisma.BusinessInclude;
 
 function decode(row: Prisma.BusinessGetPayload<{ include: typeof businessRelations }> | null): Business | null {
@@ -23,6 +25,7 @@ function decode(row: Prisma.BusinessGetPayload<{ include: typeof businessRelatio
       directBooking: approved.business.direct_booking_enabled, leadCapture: approved.business.lead_capture_enabled,
       serviceAreaCheck: approved.business.service_area_check_enabled, areas: approved.areas,
       appointmentTypes: approved.appointmentTypes,
+      pricing: publishedPricing(approved, active.label, active.batch.sources[0]?.sha256),
     } : undefined };
 }
 export class BusinessRepository {

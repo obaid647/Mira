@@ -1,3 +1,5 @@
+import type { PublishedPricing } from '../modules/pricing/pricing.policy.js';
+
 export interface HoursRange { open: string; close: string }
 export type Hours = Record<string, HoursRange[]>;
 export type ServiceAreaRule = {
@@ -12,6 +14,7 @@ export interface Publication {
   versionId: string; revision: number; knowledgeVersion?: string; fixture: boolean;
   publicEmail?: string; marketingEmail?: string; leadCapture: boolean; directBooking: boolean;
   serviceAreaCheck: boolean; areas: ServiceAreaRule[]; appointmentTypes: PublishedAppointmentType[];
+  pricing?: PublishedPricing;
 }
 export interface Business {
   id: string; name: string; phoneNumber: string; address: string; timezone: string;
@@ -26,7 +29,8 @@ export type BookingPolicy = Pick<Business, 'minimumNoticeMinutes' | 'bufferBefor
 export interface Service {
   id: string; businessId: string; name: string; description: string; aliases: string[];
   durationMinutes: number | null; active: boolean; emergencyEligible: boolean; bookingPolicy?: BookingPolicy;
-  profile?: { externalId: string; sourceRow: number; inclusions?: string; exclusions?: string; restrictions?: string };
+  profile?: { externalId: string; sourceRow: number; inclusions?: string; exclusions?: string; restrictions?: string;
+    estimatesEnabled?: boolean; manualQuoteRequired?: boolean };
 }
 export interface CallContext { callId: string; agentId: string; callerNumber?: string; configurationVersionId?: string; publicationRevision?: number }
 export interface KnowledgeEntry {
