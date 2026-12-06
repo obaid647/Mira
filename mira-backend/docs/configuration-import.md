@@ -32,26 +32,41 @@ Use an `.xlsx` file with the eight exact sheet names below. Put headers on row 1
 | Sheet | Column headers |
 |---|---|
 | Business Info | `key`, `value` |
-| Services | `service_id`, `service_name`, `description`, `aliases`, `offered`, `manual_quote_required`, `appointment_type_ids`, `inclusions`, `exclusions`, `restrictions`, `emergency_eligible` |
+| Services | `service_id`, `service_name`, `description`, `aliases`, `offered`, `manual_quote_required`, `appointment_type_ids`, `inclusions`, `exclusions`, `restrictions`, `emergency_eligible`, `estimates_enabled` |
 | Pricing | `rate_id`, `service_id`, `component_key`, `component`, `pricing_method`, `quantity_field_id`, `unit`, `low_rate`, `high_rate`, `effective_from`, `effective_to`, `materials_included`, `notes` |
-| Quote Inputs | `service_id`, `field_id`, `label`, `input_type`, `unit`, `required`, `allowed_values`, `approved_default`, `validation_min`, `validation_max`, `question` |
+| Quote Inputs | `service_id`, `field_id`, `label`, `input_type`, `unit`, `required`, `allowed_values`, `approved_default`, `validation_min`, `validation_max`, `question`, `required_value_for_estimate`, `nonzero_group` |
 | Adjustments | `adjustment_id`, `service_id`, `trigger_field_id`, `operator`, `trigger_value`, `adjustment_type`, `low_value`, `high_value`, `applies_to_rate_ids`, `calculation_order`, `stackable`, `notes` |
 | Appointments | `appointment_type_id`, `name`, `purpose`, `location`, `duration_minutes`, `ai_bookable`, `staff_review_required`, `buffer_before_minutes`, `buffer_after_minutes`, `lead_time_minutes`, `calendar_ref`, `fee_policy` |
 | Business Hours | `day_of_week`, `opens_local`, `closes_local`, `closed` |
 | Service Areas | `area_id`, `country`, `region`, `city`, `postal_prefix`, `supported`, `service_ids`, `notes` |
 
-Set `schema_version` to `1`. Supply `configuration_version`, `business_name`, `timezone` (IANA), and `currency` (ISO 4217). Optional keys are `knowledge_version`, `public_phone` (E.164), `public_email`, `public_address`, `marketing_email`, `transfer_phone`, `booking_search_horizon_days`, `booking_notice_minutes`, `slot_interval_minutes`, `estimate_tax_policy`, and `minimum_project_charge`.
+Set `schema_version` to `1`. Supply `configuration_version`, `business_name`, `timezone` (IANA), and `currency` (ISO 4217). Optional keys are `knowledge_version`, `public_phone` (E.164), `public_email`, `public_address`, `marketing_email`, `transfer_phone`, `booking_search_horizon_days`, `booking_notice_minutes`, and `slot_interval_minutes`. Pricing keys become required when estimates are enabled.
 
-Capability flags default to false. The keys are `estimates_enabled`, `direct_booking_enabled`, `lead_capture_enabled`, `service_area_check_enabled`, `verification_required`, `transfer_enabled`, and `reminders_enabled`. Transfer requires a phone. Area checking requires a supported area. Direct booking requires hours and a bookable direct appointment type linked to an offered service. Estimates require a tax policy (`included` or `excluded`), a minimum charge (including explicit zero), and rates for offered services that allow automatic estimates.
+Business capability flags default to false. The keys are `estimates_enabled`, `direct_booking_enabled`, `lead_capture_enabled`, `service_area_check_enabled`, `verification_required`, `transfer_enabled`, and `reminders_enabled`. Transfer requires a phone. Area checking requires a supported area. Direct booking requires hours and a bookable direct appointment type linked to an offered service.
 
-- **Services and hours** keep service IDs stable across renames. Each service needs `offered` and `manual_quote_required`. Use English weekday names. Add separate rows for separate windows on the same day. A closed day takes one row with `closed=true` and empty times.
+- **Services and hours** keep service IDs stable across renames. Each service needs `offered` and `manual_quote_required`. Optional service-level `estimates_enabled=false` disables estimates for that service. Blank lets the business setting and manual-quote policy govern. Use English weekday names. Add separate rows for separate windows on the same day. A closed day takes one row with `closed=true` and empty times.
 - **Rates and quote inputs** use `flat`, `per_unit`, or `hourly` methods. Per-unit and hourly components require a numeric field with the same unit. Use `hour` for hourly rates. Input types are `number`, `integer`, `boolean`, and `enum`. Enum inputs need allowed values. Effective dates are start-inclusive and end-exclusive. An empty end date is open-ended. Keep the same component key and use distinct rate IDs across date ranges.
-- **Adjustments** use `eq` for equality and `amount` or `percent` for adjustment type. Signed adjustment values support reductions. Express percentages as percentage points. List one or more rates from the same service. Use unique calculation orders within each service. Adjustments whose conditions can overlap on a rate must allow stacking.
+- **Adjustments** use `eq` for equality and `amount` or `percent` for adjustment type. Signed adjustment values support reductions. Express percentages as percentage points, with a lower bound of `-100` for percentages. List one or more rates from the same service. Use unique calculation orders within each service. Adjustments whose conditions can overlap on a rate must allow stacking.
 - **Appointments and coverage** use `direct` or `assessment` for purpose, and `on_site`, `at_business`, or `remote` for location. Leave `calendar_ref` blank for the tenant's selected calendar. Coverage requires a two-letter country code and a city or postal prefix. An empty service list makes the area rule business-wide. When a row specifies multiple location fields, all must match. Use consistent region labels. Matching service-specific rules take precedence, followed by longest postal prefix and additional city or region detail. Equally specific rules with conflicting results require staff review.
 
-Direct on-site booking requires one compatible direct appointment type and optional area and customer verification. Service area lookup is available independently with a deployment signing secret. Estimate calculation, assessment booking, transfer, and reminders belong to later phases.
+Direct on-site booking requires one compatible direct appointment type and optional area and customer verification. Service area lookup is available independently with a deployment signing secret.
 
-Excel audit sheets `Start Here`, `Rate Audit`, `Quote Check`, and `Math Tests` are ignored as data. Imported cells must contain values. Workbooks and DOCX files are capped at 5 MiB compressed and 30 MiB expanded each. Macros, embedded objects, external links, and unsafe archives are rejected.
+Excel audit sheets `Start Here`, `Rate Audit`, `Quote Check`, and `Math Tests` are ignored as business data. Imported cells must contain values. Workbooks and DOCX files are capped at 5 MiB compressed and 30 MiB expanded each. Macros, embedded objects, external links, and unsafe archives are rejected.
+
+### Approving estimate policies
+
+| Business Info key | Required value for automatic estimates |
+|---|---|
+| `estimate_tax_policy` | `included` for rates and a project minimum that already include tax. Use `excluded` for prices before tax. |
+| `estimate_tax_rate_percent` | Approved percentage points from `0` to `100`. Enter `0` explicitly when no tax applies. |
+| `minimum_project_charge` | Approved project minimum in the same tax basis as the rates. Enter `0` explicitly when there is no minimum. |
+| `estimate_rounding` | `project_half_up`. Sum exact component amounts, apply adjustments and the project minimum, then calculate tax. Round net and gross at the project level to the currency’s minor unit. Tax is their difference. |
+
+For a fixed charge, leave quantity and unit blank. For variable charges, keep each component’s rate dates continuous over the period when quoting should be available. All components need a single applicable rate on the tenant’s local date. A fixed adjustment applies to each listed rate. A percentage adjustment applies to each listed rate’s running component amount after earlier adjustments. Currency rounding happens at the project level. The persisted audit preserves exact line amounts so totals can be reconstructed without summing rounded display lines.
+
+Use `required_value_for_estimate` to require a particular valid caller answer, such as `true` on a boolean scope check. Such a field must be required and have an empty default. Use `nonzero_group` on two or more required numeric fields for the same service when at least one quantity must be positive. An adjustment trigger needed for a current rate must be known before calculation. Fields and questions should contain caller-facing data. Keep private notes and operational instructions in operator material.
+
+Import a new version with approved pricing settings to enable estimates on older publications. If a policy, rate, or eligibility decision is incomplete, Mira offers staff assessment. Configuration requiring customer verification uses staff assistance until that verification workflow is available.
 
 ## Word v1 template
 

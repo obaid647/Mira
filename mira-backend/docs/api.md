@@ -28,6 +28,8 @@ Send `POST` requests with `x-api-key` (the tenant's tools key) and `x-retell-sig
 | `/search-business-knowledge` | `question` and optional `service_ids`. Returns approved answers and DOCX sources for a matching question or approved variant. Check each result for `verified`, `missing`, or `conflict`. `unavailable` means the publication has no eligible FAQs. |
 | `/verify-service-area` | `service_ids`, two-letter `country`, and optional `region`, `city`, and `postal_code`. Returns a result per service, any needed location fields, and a five-minute `area_token` with `expires_at` when every service is covered. |
 | `/log-knowledge-gap` | `reason` of `missing`, `conflict`, `unavailable`, or `unsupported`, optional `service_id`, and a short `question_summary` with caller details removed. Retries are deduplicated. The result acknowledges the internal gap record. |
+| `/get-pricing-requirements` | The verified `service_query` and complete set of `service_ids`, plus `service_area` evidence when required. Returns approved questions, field constraints, source metadata, and a short-lived context when eligible. |
+| `/calculate-estimate` | `pricing_context_id`, matching `service_ids`, `estimate_request_id`, approved field answers in `inputs`, and required service-area evidence. Returns a preliminary range when the entire project can be priced. |
 | `/check-availability` | Verified `service_id`, local `date`, and optional `period`. Returns up to three exact slot start/end times for a supported direct booking. |
 | `/create-appointment` | Verified `service_id`, customer name, phone, service address, exact slot start with offset, problem description, and optional `sms_consent`. The backend assigns the durable booking ID. |
 | `/create-lead` | `service_requested`, `notes`, `lead_request_id`, and optional caller number, customer name, and urgency. Reuse the same ID and arguments when retrying a lead. |
@@ -39,3 +41,66 @@ Verified tool responses include `configuration_version_id`, nullable `knowledge_
 Service area verification uses only the supplied city, region, and postal code. If it returns `ambiguous`, use `missing_fields` to ask for details. Area tokens bind the approved coverage to the current call, publication, service scope, and location. Refresh the verification after a change. A publish or rollback expires tokens issued under the previous publication. Existing booking eligibility still applies.
 
 Booking confirmations require explicit SMS consent and are dispatched after call completion when notifications are enabled. A successful booking response confirms the appointment. The signed lifecycle webhook at `POST /api/webhooks/retell` records call events through the tenant routing check.
+
+## Non-binding estimates
+
+Use `get_services` to confirm the entire requested scope. Copy the original query and the verified IDs into `get_pricing_requirements`. The backend re-verifies the complete match. If area checking is required, call `verify_service_area` for the complete scope first. Include the approved result’s `area_token` and the same location as `service_area: { "location": { ... }, "area_token": "..." }` in both pricing calls.
+
+Example arguments for `get_pricing_requirements`
+
+```json
+{
+  "service_query": "bike tune-up",
+  "service_ids": ["VERIFIED_SERVICE_ID"]
+}
+```
+
+The `requirements_available` response carries `pricing_context_id`, `expires_at`, and `services` with approved fields and questions. It also identifies the approved version, publication revision, workbook hash, and source rows. Contexts expire within five minutes, at the start of the next local pricing date, or when their service-area proof expires, whichever comes first.
+
+Example arguments for `calculate_estimate` using fictional sandbox data
+
+```json
+{
+  "pricing_context_id": "00000000-0000-4000-8000-000000000001",
+  "service_ids": ["VERIFIED_SERVICE_ID"],
+  "estimate_request_id": "estimate:1",
+  "inputs": [{
+    "service_id": "VERIFIED_SERVICE_ID",
+    "fields": [{ "field_id": "quantity", "value": "1.5", "unit": "hour" }]
+  }]
+}
+```
+
+Use a decimal string for numeric quantities, a JSON boolean for yes or no, and an approved enum string for choices. Omit unanswered fields to use an approved default where one exists. Use `null` for an explicitly unknown answer so it cannot use a default. Send an empty `inputs` array when the requirements contain no fields.
+
+A successful response has this shape. Amounts are fictional.
+
+```json
+{
+  "success": true,
+  "status": "estimated",
+  "is_sample_data": true,
+  "configuration_version_id": "00000000-0000-4000-8000-000000000002",
+  "configuration_version": "sandbox-v1",
+  "publication_revision": 1,
+  "workbook_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "estimate_id": "00000000-0000-4000-8000-000000000003",
+  "total_low": "7650",
+  "total_high": "9150",
+  "currency": "JPY",
+  "tax_status": "included",
+  "non_binding": true,
+  "requires_staff_review": true,
+  "assumptions": []
+}
+```
+
+| Outcome | Caller-facing action |
+|---|---|
+| `missing_information` | Ask the returned approved questions for the listed fields. Correct the input or unit with the caller before retrying. |
+| `stale_context` or HTTP 409 `BUSINESS_CONTEXT_REQUIRED` | Refresh startup, service verification, area evidence if required, and pricing requirements. Use a new request ID for the new context. |
+| `service_area_verification_required` | Verify the exact scope and confirmed location. Offer staff assistance if coverage cannot be verified. |
+| `ambiguous_service` or `unsupported_service` | Clarify the requested scope or offer staff assistance. |
+| `manual_quote_required`, `estimates_disabled`, `pricing_configuration_conflict`, or `configuration_unavailable` | Offer staff assistance without stating a numeric estimate. |
+
+Use the same request ID and arguments when retrying after an uncertain response. An identical request within a current context returns the stored estimate. A changed payload using an already committed request ID returns HTTP 409 `IDEMPOTENCY_CONFLICT`. Use a new request ID for a corrected quantity, and refresh requirements if the scope or location changes. The estimate ID is tenant-scoped for future staff follow-up. Phase 3 returns the range only after the estimate and its complete line items are committed.
