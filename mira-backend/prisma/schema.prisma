@@ -258,6 +258,7 @@ model CallLog {
   business      Business @relation(fields: [businessId], references: [id])
   customer      Customer? @relation(fields: [customerId, businessId], references: [id, businessId])
   appointment   Appointment? @relation(fields: [appointmentId, businessId], references: [id, businessId])
+  pricingContexts PricingContext[]
   @@unique([id, businessId])
 }
 
@@ -347,6 +348,7 @@ model ConfigurationVersion {
   entries          KnowledgeEntry[]
   gaps             KnowledgeGap[]
   calls            CallLog[]
+  pricingContexts  PricingContext[]
   activations      ConfigurationActivation[] @relation("ActivatedVersion")
   previousIn       ConfigurationActivation[] @relation("PreviousVersion")
   @@unique([id, businessId])
@@ -364,6 +366,7 @@ model ServiceProfile {
   service     Service @relation(fields: [serviceId, businessId], references: [id, businessId], onDelete: Restrict)
   knowledge   KnowledgeEntry[]
   gaps        KnowledgeGap[]
+  pricingScopes PricingContextService[]
   @@id([versionId, businessId, serviceId])
   @@index([serviceId, businessId])
 }
@@ -417,4 +420,101 @@ model ConfigurationActivation {
   previousVersion   ConfigurationVersion? @relation("PreviousVersion", fields: [previousVersionId, businessId], references: [id, businessId], onDelete: Restrict)
   @@index([businessId, activatedAt])
   @@index([versionId, businessId])
+}
+
+model PricingContext {
+  id                  String   @id @default(uuid())
+  businessId          String
+  callLogId           String
+  versionId           String
+  publicationRevision Int
+  pricingDate         String
+  areaFingerprint     String?
+  expiresAt           DateTime @db.Timestamptz(3)
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  call                CallLog @relation(fields: [callLogId, businessId], references: [id, businessId], onDelete: Restrict)
+  version             ConfigurationVersion @relation(fields: [versionId, businessId], references: [id, businessId], onDelete: Restrict)
+  services            PricingContextService[]
+  estimates           Estimate[]
+  @@unique([id, businessId, versionId])
+  @@unique([id, businessId, versionId, callLogId, publicationRevision], map: "PricingContext_binding_key")
+  @@index([businessId, callLogId])
+  @@index([versionId, businessId])
+  @@index([expiresAt])
+}
+
+model PricingContextService {
+  contextId  String
+  businessId String
+  versionId  String
+  serviceId  String
+  context    PricingContext @relation(fields: [contextId, businessId, versionId], references: [id, businessId, versionId], onDelete: Cascade)
+  profile    ServiceProfile @relation(fields: [versionId, businessId, serviceId], references: [versionId, businessId, serviceId], onDelete: Restrict)
+  lines      EstimateLine[]
+  @@id([contextId, businessId, versionId, serviceId], map: "PricingContextService_pkey")
+  @@index([versionId, businessId, serviceId])
+}
+
+model Estimate {
+  id                  String   @id @default(uuid())
+  businessId          String
+  callLogId           String
+  versionId           String
+  publicationRevision Int
+  contextId           String
+  requestId           String
+  fingerprint         String
+  rawInputs           Json
+  resolvedInputs      Json
+  assumptions         Json
+  sources             Json
+  policy              Json
+  currency            String   @db.Char(3)
+  taxStatus           String
+  baseSubtotalLow     Decimal  @db.Decimal(38, 8)
+  baseSubtotalHigh    Decimal  @db.Decimal(38, 8)
+  adjustedSubtotalLow Decimal  @db.Decimal(38, 8)
+  adjustedSubtotalHigh Decimal @db.Decimal(38, 8)
+  minimumAdjustmentLow Decimal @db.Decimal(38, 8)
+  minimumAdjustmentHigh Decimal @db.Decimal(38, 8)
+  netLow              Decimal  @db.Decimal(38, 8)
+  netHigh             Decimal  @db.Decimal(38, 8)
+  taxLow              Decimal  @db.Decimal(38, 8)
+  taxHigh             Decimal  @db.Decimal(38, 8)
+  grossLow            Decimal  @db.Decimal(38, 8)
+  grossHigh           Decimal  @db.Decimal(38, 8)
+  totalLow            Decimal  @db.Decimal(38, 8)
+  totalHigh           Decimal  @db.Decimal(38, 8)
+  nonBinding          Boolean  @default(true)
+  requiresStaffReview Boolean  @default(true)
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  context             PricingContext @relation(fields: [contextId, businessId, versionId, callLogId, publicationRevision], references: [id, businessId, versionId, callLogId, publicationRevision], onDelete: Restrict, map: "Estimate_context_binding_fkey")
+  lines               EstimateLine[]
+  @@unique([id, businessId])
+  @@unique([id, businessId, versionId, contextId], map: "Estimate_line_binding_key")
+  @@unique([businessId, callLogId, requestId])
+  @@index([businessId, createdAt])
+  @@index([contextId])
+}
+
+model EstimateLine {
+  estimateId  String
+  businessId  String
+  versionId   String
+  contextId   String
+  serviceId   String
+  rateId      String
+  quantity    Decimal? @db.Decimal(20, 8)
+  unit        String?
+  lowRate     Decimal @db.Decimal(20, 8)
+  highRate    Decimal @db.Decimal(20, 8)
+  baseLow     Decimal @db.Decimal(38, 8)
+  baseHigh    Decimal @db.Decimal(38, 8)
+  amountLow   Decimal @db.Decimal(38, 8)
+  amountHigh  Decimal @db.Decimal(38, 8)
+  details     Json
+  estimate    Estimate @relation(fields: [estimateId, businessId, versionId, contextId], references: [id, businessId, versionId, contextId], onDelete: Restrict, map: "EstimateLine_estimate_binding_fkey")
+  scope       PricingContextService @relation(fields: [contextId, businessId, versionId, serviceId], references: [contextId, businessId, versionId, serviceId], onDelete: Restrict, map: "EstimateLine_context_service_fkey")
+  @@id([estimateId, serviceId, rateId])
+  @@index([contextId, businessId, versionId, serviceId], map: "EstimateLine_scope_idx")
 }
