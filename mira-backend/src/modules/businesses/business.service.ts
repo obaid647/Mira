@@ -4,6 +4,7 @@ import { AppError } from '../../utils/errors.js';
 import { businessConfigSchema } from './business.schema.js';
 import { publicationMetadata, requirePublication } from '../configuration/configuration.policy.js';
 import { areaCheckAvailable } from '../service-area/coverage.js';
+import { estimatesAvailable } from '../pricing/pricing.policy.js';
 
 export const businessFacts = ['hours', 'public_contact', 'marketing_email', 'timezone', 'appointment_types', 'coverage_summary'] as const;
 export type BusinessFact = typeof businessFacts[number];
@@ -17,22 +18,26 @@ export async function requireBusiness(store: Store, id: string): Promise<Busines
   if (!businessConfigSchema.safeParse(business).success) throw new AppError('BUSINESS_CONFIGURATION_ERROR', 'The business configuration needs attention.', 503);
   return business;
 }
-export async function businessInformation(store: Store, b: Business, now: () => Date, areaSecret?: string) {
+export async function businessInformation(store: Store, b: Business, now: () => Date, areaSecret?: string, pricingInstalled = false) {
   const publication = requirePublication(b);
+  const localTime = DateTime.fromJSDate(now(), { zone: b.timezone });
+  const areaAvailable = areaCheckAvailable(b, areaSecret);
   const [services, knowledgeSearch] = await Promise.all([
-    publication.directBooking && b.calendarId ? store.services(b.id, publication.versionId) : [],
+    (publication.directBooking && b.calendarId) || (pricingInstalled && publication.pricing?.enabled)
+      ? store.services(b.id, publication.versionId) : [],
     store.hasKnowledge(b.id, publication.versionId),
   ]);
   const publicContact = contact(b);
   return { ...publicationMetadata(b), name: b.name, ...publicContact, marketing_email: publication.marketingEmail ?? null,
     timezone: b.timezone, operating_hours: b.operatingHours, service_area: b.serviceArea,
     capabilities: {
-      direct_booking: services.some(service => service.active && service.durationMinutes !== null),
+      direct_booking: !!(publication.directBooking && b.calendarId) && services.some(service => service.active && service.durationMinutes !== null),
       lead_capture: publication.leadCapture,
-      estimates: false, knowledge_search: knowledgeSearch, customer_verification: false, transfer: false, reminders: false,
-      service_area_check: areaCheckAvailable(b, areaSecret),
+      estimates: pricingInstalled && estimatesAvailable(b, services, localTime.toISODate()!, areaAvailable),
+      knowledge_search: knowledgeSearch, customer_verification: false, transfer: false, reminders: false,
+      service_area_check: areaAvailable,
     },
-    current_local_time: DateTime.fromJSDate(now(), { zone: b.timezone }).toISO(),
+    current_local_time: localTime.toISO(),
     sources: [{ sheet: 'Business Info', key: 'business_name' }, { sheet: 'Business Info', key: 'timezone' },
       ...contactSources(publicContact), ...businessInfoKeys(publication.marketingEmail ? ['marketing_email'] : []),
       ...sheetSource('Business Hours', Object.keys(b.operatingHours).length), ...sheetSource('Service Areas', b.serviceArea.length)] };
