@@ -24,7 +24,7 @@ This creates real sample events and database appointments. Both tenants delibera
 ## Phone acceptance and failures
 
 - Call both inbound numbers using the same caller number. The first business-specific action must retrieve business information. Verify the correct greeting/details, hours, matched services, and effective capabilities. Book on the direct-booking tenant and verify assessment-only types are unavailable for direct booking. Check tenant ownership of events, customers, appointments, calls, and optional leads.
-- Retry a booking tool request without changing its details; verify one event and appointment. Offer the same time simultaneously through independent calendars; both may book. Competing bookings on one calendar must allow only one overlapping appointment.
+- Retry a confirmed booking using its original action token; verify one event and appointment. Offer the same time simultaneously through independent calendars; both may book. Competing bookings on one calendar must allow only one overlapping appointment.
 - Use B's tools key with A's signed agent and mismatch an agent with the other inbound number. All must fail without returning another business's data. A call cannot change owner even if its webhook receipt already exists.
 - Start a fresh call and call a non-startup tool first. Expect `BUSINESS_CONTEXT_REQUIRED`; after successful startup retrieval, retry successfully. Break startup retrieval and verify the agent retries once, then explains the failure without claiming a booking or saved message.
 - Rotate A's tools key, verify the replacement, revoke the old key and verify old-key rejection. B must remain operational. A tools key must not initiate OAuth; management keys must not execute receptionist tools.
@@ -33,3 +33,7 @@ This creates real sample events and database appointments. Both tenants delibera
 - Repeat disconnect when Google revocation is unavailable. Verify `REVOCATION_PENDING`, disabled local access, blocked reconnect and successful completion on retry. Never log credentials or callback URLs while recording evidence.
 
 Record the business IDs, test timestamps, sanitized results and appointment/event identifiers. The full phase is accepted only when the automated checks and this live checklist pass; a skipped live suite is not live validation.
+
+## Appointment lifecycle acceptance
+
+Run the two-tenant, private verification, failure recovery and staged phone scenarios in [Phase 4 appointment acceptance](phase-4-testing.md). Record hosted evidence separately from local tests.

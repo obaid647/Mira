@@ -6,7 +6,8 @@ import type { Logger } from 'pino';
 import type { Env } from './config/env.js';
 import type { BookingLock, Store } from './types/domain.js';
 import type { Calendar } from './integrations/google-calendar/calendar.types.js';
-import { AvailabilityService } from './modules/appointments/availability.service.js';
+import { AppointmentVerification, type PrivateCapture } from './modules/appointments/verification.js';
+import { TwilioSmsSender, type SmsSender } from './integrations/twilio/sms.service.js';
 import { AppointmentService } from './modules/appointments/appointment.service.js';
 import { retellRoutes } from './integrations/retell/retell.routes.js';
 import { verifySignature, type RawRequest } from './integrations/retell/retell.adapter.js';
@@ -22,8 +23,8 @@ import { OfficialGoogleOAuth, type GoogleOAuthProvider } from './integrations/go
 import { googleConnectionRoutes, googleCallbackQuery } from './integrations/google-calendar/oauth.routes.js';
 import { PricingRepository } from './modules/pricing/pricing.repository.js';
 import { PricingService } from './modules/pricing/pricing.service.js';
-export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications; db?: PrismaClient; googleOAuth?: GoogleOAuthProvider }
-export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications, db, googleOAuth }: AppDependencies) {
+export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications; db?: PrismaClient; googleOAuth?: GoogleOAuthProvider; privateCapture?: PrivateCapture; verificationSms?: SmsSender }
+export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications, db, googleOAuth, privateCapture, verificationSms }: AppDependencies) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -44,8 +45,10 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
   });
   const bookingNotifications = env.SMS_ENABLED ? notifications : undefined;
   const pricing = db ? new PricingService(store, new PricingRepository(db, env.DATABASE_URL), lock, now, env.AREA_TOKEN_SECRET) : undefined;
-  app.use('/api/retell', retellRoutes(env, store, new AvailabilityService(store, calendar, now),
-    new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now, pricing));
+  const verification = db ? new AppointmentVerification(db, now, env.APPOINTMENT_OTP_SECRET,
+    verificationSms ?? (privateCapture && env.SMS_ENABLED ? new TwilioSmsSender(env) : undefined), privateCapture) : undefined;
+  app.use('/api/retell', retellRoutes(env, store, calendar,
+    new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now, pricing, db, verification));
   app.post('/api/webhooks/retell', async (req, res) => {
     await verifySignature(req, env);
     await handleWebhook(store, req.body, env);

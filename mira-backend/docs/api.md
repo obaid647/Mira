@@ -30,8 +30,12 @@ Send `POST` requests with `x-api-key` (the tenant's tools key) and `x-retell-sig
 | `/log-knowledge-gap` | `reason` of `missing`, `conflict`, `unavailable`, or `unsupported`, optional `service_id`, and a short `question_summary` with caller details removed. Retries are deduplicated. The result acknowledges the internal gap record. |
 | `/get-pricing-requirements` | The verified `service_query` and complete set of `service_ids`, plus `service_area` evidence when required. Returns approved questions, field constraints, source metadata, and a short-lived context when eligible. |
 | `/calculate-estimate` | `pricing_context_id`, matching `service_ids`, `estimate_request_id`, approved field answers in `inputs`, and required service-area evidence. Returns a preliminary range when the entire project can be priced. |
-| `/check-availability` | Verified `service_id`, local `date`, and optional `period`. Returns up to three exact slot start/end times for a supported direct booking. |
-| `/create-appointment` | Verified `service_id`, customer name, phone, service address, exact slot start with offset, problem description, and optional `sms_consent`. The backend assigns the durable booking ID. |
+| `/check-availability` | Complete `service_ids`, optional `appointment_type_id`, date or inclusive date range, period, location and area evidence. A replacement search also takes the verified authorization and appointment ID. Returns up to three expiring slot IDs. |
+| `/prepare-action` | Use a stable `request_id` for the exact proposal. For creation, provide the slot, customer contact and optional booking SMS consent. For changes, supply a customer authorization and selected appointment ID. A move also needs a replacement slot. Read the returned question exactly. Use WITHDRAW for a superseded proposal. |
+| `/create-appointment`, `/reschedule-appointment`, `/cancel-appointment` | Each accepts only the matching `action_token`. Explicit caller confirmation is validated against authenticated call turns. |
+| `/start-appointment-verification`, `/verify-appointment-customer` | Supply a phone number to start. Submit only the challenge ID to finish through private code capture. Standard voice calls return staff fallback. |
+| `/lookup-appointment` | A scoped `authorization` returns up to ten upcoming records. Pass `next_cursor` as `after` for the next page. |
+| `/get-action-status` | Pass the original action token and use the recorded result. Uncertain submissions are checked against the owned calendar event. |
 | `/create-lead` | `service_requested`, `notes`, `lead_request_id`, and optional caller number, customer name, and urgency. Reuse the same ID and arguments when retrying a lead. |
 
 The signed agent, called number, and tools key must agree on the tenant. Tool arguments omit tenant identity. Use the startup tool again after `BUSINESS_CONTEXT_REQUIRED`. Unpublished configurations return `BUSINESS_CONFIGURATION_UNPUBLISHED`. Unsupported workflow actions may return `CAPABILITY_UNAVAILABLE`. Errors include a code, a caller-safe message, and a request ID.
@@ -41,6 +45,8 @@ Verified tool responses include `configuration_version_id`, nullable `knowledge_
 Service area verification uses only the supplied city, region, and postal code. If it returns `ambiguous`, use `missing_fields` to ask for details. Area tokens bind the approved coverage to the current call, publication, service scope, and location. Refresh the verification after a change. A publish or rollback expires tokens issued under the previous publication. Existing booking eligibility still applies.
 
 Booking confirmations require explicit SMS consent and are dispatched after call completion when notifications are enabled. A successful booking response confirms the appointment. The signed lifecycle webhook at `POST /api/webhooks/retell` records call events through the tenant routing check.
+
+See the [Phase 4 testing guide](phase-4-testing.md) for all appointment outcomes and confirmation examples.
 
 ## Non-binding estimates
 

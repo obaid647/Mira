@@ -58,7 +58,7 @@ Booking and lead tools perform real writes. Book with an exact returned slot. Th
 
 A PostgreSQL session advisory lock serializes bookings per calendar. A durable booking attempt reserves the interval before the external insert. Stable request IDs, payload fingerprints, unique constraints, and deterministic Google event IDs make retries recoverable.
 
-Signed Retell bookings use a server-owned identifier derived from the verified call ID, business, and a counter persisted in the existing booking journal. Retell does not generate the ID or counter; legacy ID arguments are validated and ignored. Identical retries reuse the journal, and changed details can advance the counter only after definitive failures. This MVP allows one successful booking per call. See [Retell setup](docs/retell-setup.md#server-owned-appointment-identifiers).
+Signed Retell bookings use an expiring slot and a durable prepared action bound to the tenant, call and configuration revision. Exact caller confirmation authorizes one mutation. The same call can complete multiple separately confirmed requests. See [Phase 4 setup and acceptance](docs/phase-4-testing.md).
 
 ```powershell
 npm run bookings:reconcile -- --business <business-id>

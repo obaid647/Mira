@@ -169,30 +169,37 @@ The additive migration `202612050001_pricing` creates the four pricing tables. O
 
 ## Phase 4 — Complete appointment management
 
+**Implementation status.** The shared backend, migrations, signed tool contract and local acceptance tests are implemented. Ordinary Retell voice calls use staff verification because code capture can expose digits in call artifacts. Hosted Railway, Retell, Calendar and Twilio acceptance remains open. [Phase 4 testing and operator guide](phase-4-testing.md)
+
+**Local validation.** `npm test` passed 214 tests. `npm run test:database` passed 44 tests on disposable PostgreSQL, including a populated Phase 3 upgrade, signed calls for two industries, tenant isolation, and calendar write recovery. The build, TypeScript check, Prisma validation and Retell schema generation passed.
+
+**Design decisions.** Published type policies determine booking and change permissions. Missing change permission requires staff. A slot is an offer, and a prepared action is an exact proposal with a five-minute maximum lifetime. External mutations are journaled before dispatch. Recovery verifies the original provider resource and operation metadata. Appointment history records change-notification intents for Phase 5.
+
+
 Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.ts`, `booking-lock.ts`, existing booking attempts and `src/integrations/google-calendar/`. Do not bypass existing locks or create a second booking database.
 
 ### 4.1 Appointment types and availability
 
-- [ ] Separate project service from appointment type: a cabinet project may need a 45-minute estimate visit rather than a painting job booking. Use approved duration/buffers/lead time, not the old service duration blindly. Allow arbitrary configured appointment types, including consultations, direct service bookings and assessments; initially support one selected calendar per tenant.
-- [ ] Extend availability to earliest, date and date-range search within tenant horizon; use tenant timezone, hours, notice, provider free/busy and persisted reservations. Keep results bounded (up to three), query efficiently and never invent availability on outage.
-- [ ] Issue short-lived slot IDs bound to tenant, call, type, services, location, time and relevant config version. Recheck under lock on commit.
+- [x] Separate project service from appointment type: a cabinet project may need a 45-minute estimate visit rather than a painting job booking. Use approved duration/buffers/lead time, not the old service duration blindly. Allow arbitrary configured appointment types, including consultations, direct service bookings and assessments; initially support one selected calendar per tenant.
+- [x] Extend availability to earliest, date and date-range search within tenant horizon; use tenant timezone, hours, notice, provider free/busy and persisted reservations. Keep results bounded (up to three), query efficiently and never invent availability on outage.
+- [x] Issue short-lived slot IDs bound to tenant, call, type, services, location, time and relevant config version. Recheck under lock on commit.
 
 ### 4.2 Prepared actions and new bookings
 
-- [ ] Add `PreparedAction` / action attempt records with tenant/call ownership, action type, frozen validated payload, request ID, expiry, consent and result state. Implement `prepare_action` and `get_action_status`.
-- [ ] Require explicit confirmation of exact action; validate evidence from authenticated call context rather than trusting a model boolean alone. If reliable evidence is unavailable, use staff fallback. Invalidate or replace preparation on caller correction/withdrawal. Never let a token authorize a different action or scope.
-- [ ] Adapt `create_appointment` to consume prepared action tokens and use existing booking service/idempotency/recovery. Return success only after authoritative commit.
+- [x] Add `PreparedAction` / action attempt records with tenant/call ownership, action type, frozen validated payload, request ID, expiry, consent and result state. Implement `prepare_action` and `get_action_status`.
+- [x] Require explicit confirmation of exact action; validate evidence from authenticated call context rather than trusting a model boolean alone. If reliable evidence is unavailable, use staff fallback. Invalidate or replace preparation on caller correction/withdrawal. Never let a token authorize a different action or scope.
+- [x] Adapt `create_appointment` to consume prepared action tokens and use existing booking service/idempotency/recovery. Return success only after authoritative commit.
 
 ### 4.3 Existing appointment verification and lookup
 
-- [ ] Implement `start_appointment_verification`, `verify_appointment_customer`, `lookup_appointment`. Require consent for one-time verification SMS to matching on-file number, neutral response to prevent enumeration, hashed codes, expiry, limits per tenant/call/number, short-lived authorization scoped to verified customer/call. Never trust caller ID alone. Avoid storing OTP in transcripts/logs; if Retell privacy cannot be configured safely, use staff verification instead.
-- [ ] Return minimal authorized appointment details; never disclose other customers' records.
+- [x] Implement `start_appointment_verification`, `verify_appointment_customer`, `lookup_appointment`. Require consent for one-time verification SMS to matching on-file number, neutral response to prevent enumeration, hashed codes, expiry, limits per tenant/call/number, short-lived authorization scoped to verified customer/call. Never trust caller ID alone. Avoid storing OTP in transcripts/logs; if Retell privacy cannot be configured safely, use staff verification instead.
+- [x] Return minimal authorized appointment details; never disclose other customers' records.
 
 ### 4.4 Reschedule and cancel
 
-- [ ] Extend appointment status/state/version and audit history. Add calendar update/delete support to `calendar.types.ts` and implementation, plus fake providers. Handle provider failures, uncertain outcomes and reconciliation. Preserve original appointment if new slot cannot be secured; never claim changes before consistency is verified.
-- [ ] Implement `reschedule_appointment`, `cancel_appointment` via prepared actions. Revalidate customer authorization, appointment version, policy and slot under existing business/calendar locks. Use durable operation IDs; repeated requests return the recorded outcome.
-- [ ] Reconcile provider and database divergence before retrying. Avoid blind repeats after timeouts. Cancel pending old reminders and queue authorized change notices transactionally.
+- [x] Extend appointment status/state/version and audit history. Add calendar update/delete support to `calendar.types.ts` and implementation, plus fake providers. Handle provider failures, uncertain outcomes and reconciliation. Preserve original appointment if new slot cannot be secured; never claim changes before consistency is verified.
+- [x] Implement `reschedule_appointment`, `cancel_appointment` via prepared actions. Revalidate customer authorization, appointment version, policy and slot under existing business/calendar locks. Use durable operation IDs; repeated requests return the recorded outcome.
+- [x] Reconcile provider and database divergence before retrying. Avoid blind repeats after timeouts. Cancel pending old reminders and queue authorized change notices transactionally.
 
 **Tests:** two callers compete for same slot; earliest search with no date; tenant timezone and DST; disconnected calendar; stale/expired token; changed mind; wrong tenant/customer; reschedule conflict preserves original; duplicate cancellation; provider succeeded but response lost; process restart recovery.
 

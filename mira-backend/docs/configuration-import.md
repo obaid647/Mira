@@ -36,7 +36,7 @@ Use an `.xlsx` file with the eight exact sheet names below. Put headers on row 1
 | Pricing | `rate_id`, `service_id`, `component_key`, `component`, `pricing_method`, `quantity_field_id`, `unit`, `low_rate`, `high_rate`, `effective_from`, `effective_to`, `materials_included`, `notes` |
 | Quote Inputs | `service_id`, `field_id`, `label`, `input_type`, `unit`, `required`, `allowed_values`, `approved_default`, `validation_min`, `validation_max`, `question`, `required_value_for_estimate`, `nonzero_group` |
 | Adjustments | `adjustment_id`, `service_id`, `trigger_field_id`, `operator`, `trigger_value`, `adjustment_type`, `low_value`, `high_value`, `applies_to_rate_ids`, `calculation_order`, `stackable`, `notes` |
-| Appointments | `appointment_type_id`, `name`, `purpose`, `location`, `duration_minutes`, `ai_bookable`, `staff_review_required`, `buffer_before_minutes`, `buffer_after_minutes`, `lead_time_minutes`, `calendar_ref`, `fee_policy` |
+| Appointments | `appointment_type_id`, `name`, `purpose`, `location`, `duration_minutes`, `ai_bookable`, `staff_review_required`, `buffer_before_minutes`, `buffer_after_minutes`, `lead_time_minutes`, `calendar_ref`, `fee_policy`, `reschedule_allowed`, `cancel_allowed`, `reschedule_notice_minutes`, `cancel_notice_minutes`, `estimate_required` |
 | Business Hours | `day_of_week`, `opens_local`, `closes_local`, `closed` |
 | Service Areas | `area_id`, `country`, `region`, `city`, `postal_prefix`, `supported`, `service_ids`, `notes` |
 
@@ -49,7 +49,7 @@ Business capability flags default to false. The keys are `estimates_enabled`, `d
 - **Adjustments** use `eq` for equality and `amount` or `percent` for adjustment type. Signed adjustment values support reductions. Express percentages as percentage points, with a lower bound of `-100` for percentages. List one or more rates from the same service. Use unique calculation orders within each service. Adjustments whose conditions can overlap on a rate must allow stacking.
 - **Appointments and coverage** use `direct` or `assessment` for purpose, and `on_site`, `at_business`, or `remote` for location. Leave `calendar_ref` blank for the tenant's selected calendar. Coverage requires a two-letter country code and a city or postal prefix. An empty service list makes the area rule business-wide. When a row specifies multiple location fields, all must match. Use consistent region labels. Matching service-specific rules take precedence, followed by longest postal prefix and additional city or region detail. Equally specific rules with conflicting results require staff review.
 
-Direct on-site booking requires one compatible direct appointment type and optional area and customer verification. Service area lookup is available independently with a deployment signing secret.
+Appointment availability resolves all eligible published types for the verified scope and applies the configured area and customer verification requirements. Service area lookup is available independently with a deployment signing secret.
 
 Excel audit sheets `Start Here`, `Rate Audit`, `Quote Check`, and `Math Tests` are ignored as business data. Imported cells must contain values. Workbooks and DOCX files are capped at 5 MiB compressed and 30 MiB expanded each. Macros, embedded objects, external links, and unsafe archives are rejected.
 
@@ -88,3 +88,11 @@ Set the Heading style on “Preparation” and replace the placeholder with appr
 Caller-facing lookup compares the question to the normalized approved questions and alternate phrasings. Include distinct questions for distinct policies. Service-scoped answers take precedence for their service. If matching entries at the same scope disagree, the agent offers staff assistance.
 
 The automated fixture pair in `tests/fixtures/configuration.ts` exercises the format with painting and mobile bicycle service.
+
+## Appointment policies
+
+Give each appointment type a stable ID and a caller-facing name. Classify direct service or assessment (including estimate visits and consultations), select on_site, at_business or remote, and assign the type to every eligible service. Set AI booking permission, manual review, duration, buffers and notice. The tenant direct-booking flag applies to direct service.
+
+The Appointments sheet accepts optional columns `reschedule_allowed`, `cancel_allowed`, `reschedule_notice_minutes`, `cancel_notice_minutes` and `estimate_required`. Changes need explicit published permission per type. Blank permission routes a change to staff. A notice limit applies to time remaining until the original visit. Estimates are optional by default. An explicit prerequisite requires an estimate from the same call, service scope, geographic context and publication. Approved fee policy text can be read back. Phase 4 does not collect fees.
+
+Publish revised workbooks through the normal review process. Refresh call context after publishing or rolling back. See [Phase 4 testing](phase-4-testing.md).
