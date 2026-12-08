@@ -4,6 +4,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { AppointmentService } from '../src/modules/appointments/appointment.service.js';
 import { CalendarWriteError } from '../src/integrations/google-calendar/calendar.errors.js';
+import { AppError } from '../src/utils/errors.js';
 import { createLogger } from '../src/utils/logger.js';
 import { eventId, fingerprint, retellBookingPrefix } from '../src/utils/identity.js';
 import { FakeCalendar, MemoryLock, MemoryStore, booking, callBooking, now, testEnv } from './helpers.js';
@@ -21,13 +22,22 @@ function setup() {
     return request(app).post('/api/retell/create-appointment').set('x-api-key', testEnv().API_KEY)
       .set('x-retell-signature', signature).set('Content-Type', 'application/json').send(raw);
   };
-  return { store, calendar, lock, app, send };
+  const service = new AppointmentService(store,calendar,lock,now);
+  async function journal(args:ReturnType<typeof callBooking>,callId='call-trusted') {
+    try {
+      const result=await service.create({...args,business_id:'demo-business'},{callId,agentId:'agent-demo'});
+      return {status:200,body:{...result,error_code:undefined}};
+    } catch(error) {
+      return {status:error instanceof AppError?error.status:500,body:{error_code:error instanceof AppError?error.code:'INTERNAL_ERROR',appointment_id:'',booking_request_id:''}};
+    }
+  }
+  return { store, calendar, lock, app, send, journal };
 }
 const callInput = callBooking;
 
-describe('Server-owned Retell booking identifiers', () => {
+describe('Persisted booking journal and recovery', () => {
   it('accepts simple primitive arguments and generates a durable identifier without an ID argument', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     const response = await send(callInput());
     expect(response.status).toBe(200);
     expect(response.body.booking_request_id).toBe(retellBookingPrefix('demo-business', 'call-trusted') + '1');
@@ -38,7 +48,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('canonicalizes equivalent timestamp offsets on retries', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     const first = await send(callBooking({ booking_request_id: 'invented-one' }));
     const retry = await send(callBooking({ appointment_start: '2026-10-12T13:00:00Z' }));
     expect(first.status).toBe(200);
@@ -48,7 +58,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('serializes concurrent retries for the same signed call', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     const [first, second] = await Promise.all([send(callBooking({ booking_request_id: 'one' })), send(callBooking({ booking_request_id: 'two' }))]);
     expect(first.status).toBe(200); expect(second.status).toBe(200);
     expect(first.body.appointment_id).toBe(second.body.appointment_id);
@@ -56,7 +66,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('blocks changed details after confirmation instead of creating a second appointment', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     await send(callInput());
     const changed = await send(callBooking({ appointment_start: '2026-10-12T11:00:00-04:00' }));
     expect(changed.status).toBe(409); expect(changed.body.error_code).toBe('IDEMPOTENCY_CONFLICT');
@@ -64,7 +74,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('advances the persisted counter only for changed input after a definitive failure', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     calendar.busyIntervals.push({ start: new Date('2026-10-12T09:00:00-04:00'), end: new Date('2026-10-12T10:00:00-04:00') });
     expect((await send(callInput())).body.error_code).toBe('SLOT_UNAVAILABLE');
     expect((await send(callBooking({ booking_request_id: 'retry-failed' }))).body.error_code).toBe('SLOT_UNAVAILABLE');
@@ -78,7 +88,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('recovers a lost insert response across service reconstruction', async () => {
-    const { send, store, calendar, lock } = setup();
+    const { journal: send, store, calendar, lock } = setup();
     const insert = calendar.insert.bind(calendar);
     vi.spyOn(calendar, 'insert').mockImplementationOnce(async (...args) => { await insert(...args); throw new CalendarWriteError(false); });
     expect((await send(callInput())).body.error_code).toBe('BOOKING_RECONCILIATION_REQUIRED');
@@ -89,7 +99,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('does not advance the counter for changed details while an insertion is uncertain', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     vi.spyOn(calendar, 'insert').mockRejectedValueOnce(new CalendarWriteError(false));
     expect((await send(callInput())).status).toBe(503);
     const changed = await send(callBooking({ appointment_start: '2026-10-12T11:00:00-04:00' }));
@@ -98,7 +108,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('recovers a persisted call attempt created before server-owned IDs were introduced', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     const snapshot = booking({ booking_request_id: 'legacy-call:booking:1', appointment_start: '2026-10-12T13:00:00.000Z' });
     const start = new Date(snapshot.appointment_start), end = new Date('2026-10-12T14:00:00Z');
     const context = { callId: 'call-trusted', agentId: 'agent-demo' };
@@ -115,7 +125,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('resumes the persisted prepared call attempt after interruption before insertion', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     vi.spyOn(store, 'markAttempt').mockRejectedValueOnce(new Error('interrupted before insert'));
     expect((await send(callInput())).status).toBe(500);
     expect([...store.attempts.values()][0]!.state).toBe('PREPARED');
@@ -126,7 +136,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('does not insert or allocate a new identity if database preparation fails', async () => {
-    const { send, store, calendar } = setup();
+    const { journal: send, store, calendar } = setup();
     vi.spyOn(store, 'prepare').mockRejectedValueOnce(new Error('database unavailable'));
     expect((await send(callInput())).status).toBe(500);
     expect(store.attempts.size).toBe(0); expect(calendar.inserts).toBe(0);
@@ -136,7 +146,7 @@ describe('Server-owned Retell booking identifiers', () => {
   });
 
   it('isolates verified call IDs and keeps long call IDs within the booking ID limit', async () => {
-    const { send, store } = setup();
+    const { journal: send, store } = setup();
     const first = await send(callInput(), 'x'.repeat(200));
     const second = await send(callBooking({ appointment_start: '2026-10-12T11:00:00-04:00' }), 'another-call');
     expect(first.status).toBe(200); expect(second.status).toBe(200);

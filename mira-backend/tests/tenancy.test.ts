@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { AppointmentService } from '../src/modules/appointments/appointment.service.js';
 import { createApp } from '../src/app.js';
 import { createLogger } from '../src/utils/logger.js';
 import { secretHash } from '../src/middleware/auth.js';
@@ -53,19 +54,18 @@ describe('Independent businesses', () => {
   });
 
   it('keeps bookings, customer identities and call retries independent', async () => {
-    const { signed, store } = setup();
-    const demo = (name: string, args: object = {}) => signed(name, args, 'agent-demo', testEnv().API_KEY, 'call-demo');
-    await demo('get_business_information').expect(200);
-    await signed('get_business_information').expect(200);
-    const a = callBooking(), b = callBooking({ service_id: 'other:pipe-repair', appointment_start: '2026-10-12T10:00:00-04:00' });
-    const [first, second] = await Promise.all([demo('create_appointment', a), signed('create_appointment', b)]);
-    expect(first.status).toBe(200); expect(second.status).toBe(200); expect(first.body.appointment_id).not.toBe(second.body.appointment_id);
-    expect(store.customers.size).toBe(2); expect(store.attempts.size).toBe(2);
-    expect((await demo('create_appointment', a)).body.appointment_id).toBe(first.body.appointment_id);
-    expect((await signed('create_appointment', b)).body.appointment_id).toBe(second.body.appointment_id);
-    await signed('get_business_information', {}, undefined, undefined, 'foreign-service').expect(200);
-    expect((await signed('create_appointment', { ...b, service_id: 'pipe-repair' }, undefined, undefined, 'foreign-service')).status).toBe(404);
-    expect(await store.appointment(first.body.booking_request_id, 'missing')).toBeNull();
+    const {store,calendar}=setup();
+    const appointments=new AppointmentService(store,calendar,new MemoryLock(),now);
+    const book=(business_id:string,callId:string,input:ReturnType<typeof callBooking>)=>
+      appointments.create({...input,business_id},{agentId:'agent-'+business_id,callId});
+    const a=callBooking(), b=callBooking({service_id:'other:pipe-repair',appointment_start:'2026-10-12T10:00:00-04:00'});
+    const [first,second]=await Promise.all([book('demo-business','call-a',a),book('other','call-b',b)]);
+    expect(first.appointment_id).not.toBe(second.appointment_id);
+    expect(store.customers.size).toBe(2);expect(store.attempts.size).toBe(2);
+    expect((await book('demo-business','call-a',a)).appointment_id).toBe(first.appointment_id);
+    expect((await book('other','call-b',b)).appointment_id).toBe(second.appointment_id);
+    await expect(book('other','foreign-service',{...b,service_id:'pipe-repair'})).rejects.toMatchObject({code:'SERVICE_NOT_FOUND'});
+    expect(await store.appointment(first.booking_request_id,'missing')).toBeNull();
   });
   it('does not suppress a foreign call owner check when a webhook receipt already exists', async () => {
     const { store } = setup();

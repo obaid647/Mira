@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { createApp } from '../src/app.js';
 import { demoBusiness, demoServices } from '../prisma/demo-data.js';
-import type { Appointment, Attempt, BookingInput, BookingLock, Business, CallContext, Interval, KnowledgeEntry, KnowledgeGapRecord, LeadInput, Publication, Store, WebhookUpdate } from '../src/types/domain.js';
+import type { Appointment, Attempt, BookingInput, BookingLock, Business, CallContext, Interval, KnowledgeEntry, KnowledgeGapRecord, LeadInput, Publication, Service, Store, WebhookUpdate } from '../src/types/domain.js';
 import type { Calendar, CalendarEvent } from '../src/integrations/google-calendar/calendar.types.js';
 import { overlaps } from '../src/modules/appointments/availability.service.js';
 import { AppError } from '../src/utils/errors.js';
@@ -25,11 +25,11 @@ export const signedTool = (app: ReturnType<typeof createApp>, name: string, args
     .set('x-retell-signature', signature).set('Content-Type', 'application/json').send(raw);
 };
 export const publication = (id: string): Publication => ({ versionId: id + '-v1', revision: 1, fixture: true,
-  leadCapture: true, directBooking: true, serviceAreaCheck: false, areas: [], appointmentTypes: [] });
+  leadCapture: true, directBooking: true, serviceAreaCheck: false, areas: [], appointmentTypes: [{appointment_type_id:'DIRECT',name:'Visit',purpose:'direct',location:'on_site',duration_minutes:60,sourceRow:2,ai_bookable:true,staff_review_required:false}] });
 export class MemoryStore implements Store, NotificationStore {
   notifications = new Map<string, PendingSms & { appointmentId: string; retellCallId: string | null; state: 'PENDING' | 'CLAIMED' | SmsResult['state']; twilioSid?: string; errorCode?: string }>();
   businesses = new Map<string, Business>([['demo-business', { ...demoBusiness('demo-business', 'sample-calendar', 'agent-demo'), publication: publication('demo-business') }]]);
-  serviceRecords = demoServices();
+  serviceRecords:Service[] = demoServices().map(s=>({...s,profile:{externalId:s.id,sourceRow:2,appointmentTypeIds:['DIRECT']}}));
   knowledgeRecords: (KnowledgeEntry & { businessId: string; versionId: string })[] = [];
   gaps = new Map<string, KnowledgeGapRecord>();
   attempts = new Map<string, Attempt>(); appointments = new Map<string, Appointment>();
@@ -125,10 +125,24 @@ export class FakeCalendar implements Calendar {
   async insert(_b: Business, _s: unknown, a: Attempt) {
     const existing = this.events.get(a.eventId); if (existing) return existing;
     this.inserts++;
-    const event = { id: a.eventId, start: a.startTime, end: a.endTime, status: 'confirmed', bookingRequestId: a.bookingRequestId, fingerprint: a.fingerprint, businessId: a.businessId };
+    const event = { etag:randomUUID(),id: a.eventId, start: a.startTime, end: a.endTime, status: 'confirmed', location: a.snapshot.calendar_location ?? a.snapshot.service_address, bookingRequestId: a.bookingRequestId, fingerprint: a.fingerprint, businessId: a.businessId };
     this.events.set(a.eventId, event); return event;
   }
-  async get(_b: Business, id: string) { return this.events.get(id) ?? null; }
+  async get(b: Business, id: string) { const event=this.events.get(id); return event?.businessId===b.id?event:null; }
+  async busyExcept(b:Business,range:Interval,id:string) {
+    return [...this.busyIntervals,...[...this.events.values()].filter(e=>e.businessId===b.id && e.id!==id)].filter(v=>overlaps(v,range));
+  }
+  async move(b:Business,event:CalendarEvent,range:Interval,operationId:string) {
+    const current=await this.get(b,event.id);
+    if (!current || current.etag!==event.etag) throw new Error('precondition');
+    const moved={...current,...range,operationId,etag:randomUUID()}; this.events.set(event.id,moved);return moved;
+  }
+  async cancel(b:Business,event:CalendarEvent) {
+    const current=await this.get(b,event.id);
+    if (!current || current.etag!==event.etag) throw new Error('precondition');
+    this.events.delete(event.id);
+  }
+  async absenceVerified(b:Business,id:string) {return !await this.get(b,id);}
 }
 export class MemoryLock implements BookingLock {
   private tails = new Map<string, Promise<void>>();

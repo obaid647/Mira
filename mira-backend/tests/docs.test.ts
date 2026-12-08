@@ -78,15 +78,15 @@ describe('Interactive API documentation', () => {
   it('retains runtime validation constraints and input defaults in request schemas', async () => {
     const { app } = setup();
     const { body: { components: { schemas } } } = await request(app).get('/openapi.json');
-    expect(schemas.BookingInput.additionalProperties).toBe(false);
-    expect(schemas.BookingInput.required).not.toContain('booking_request_id');
-    expect(schemas.BookingInput.properties).not.toHaveProperty('business_id');
-    expect(schemas.BookingInput.required).not.toContain('sms_consent');
-    expect(schemas.BookingInput.properties.sms_consent.default).toBe(false);
-    expect(schemas.BookingInput.properties.customer_phone).toMatchObject({ type: 'string', minLength: 1, maxLength: 40 });
-    expect(schemas.BookingInput.properties.customer_name.maxLength).toBe(120);
-    expect(schemas.BookingInput.properties.appointment_start.format).toBe('date-time');
-    expect(schemas.AvailabilityInput.properties.period).toMatchObject({ enum: ['morning', 'afternoon', 'evening', 'any'], default: 'any' });
+    expect(schemas.create_appointmentInput.additionalProperties).toBe(false);
+    expect(schemas.create_appointmentInput.required).not.toContain('booking_request_id');
+    expect(schemas.create_appointmentInput.properties).not.toHaveProperty('business_id');
+    expect(schemas.create_appointmentInput.required).not.toContain('sms_consent');
+    expect(schemas.create_appointmentInput.required).toEqual(['action_token']);
+    expect(schemas.create_appointmentInput.properties.action_token.format).toBe('uuid');
+    expect(schemas.prepare_actionInput.properties.customer_phone).toMatchObject({type:'string',minLength:1,maxLength:40});
+    expect(schemas.prepare_actionInput.properties.customer_name.maxLength).toBe(120);
+    expect(schemas.check_availabilityInput.properties.period).toMatchObject({ enum: ['morning', 'afternoon', 'evening', 'any'], default: 'any' });
     expect(schemas.LeadInput.required).not.toContain('caller_number');
     expect(schemas.CalculateEstimateInput.additionalProperties).toBe(false);
     expect(schemas.CalculateEstimateInput.properties.inputs.items.properties.fields.items.additionalProperties).toBe(false);
@@ -114,13 +114,8 @@ describe('Interactive API documentation', () => {
     await send('search-business-knowledge').expect(200);
     await send('verify-service-area', { service_ids: [service_id] }).expect(200);
     await send('log-knowledge-gap').expect(200);
-    const available = await send('check-availability', { service_id }).expect(200);
-    expect(available.body.available_slots.length).toBeGreaterThan(0);
-    const booking = { service_id, appointment_start: available.body.available_slots[0].start };
-    const booked = await send('create-appointment', booking).expect(200);
-    const retry = await send('create-appointment', booking).expect(200);
-    expect(retry.body.appointment_id).toBe(booked.body.appointment_id);
-    expect(calendar.inserts).toBe(1);
+    await send('create-appointment',{appointment_start:now().toISOString()}).expect(400);
+    expect(calendar.inserts).toBe(0);
     await send('create-lead').expect(200);
     expect(store.leads.size).toBe(1);
     await request(app).post('/api/webhooks/retell').set('x-api-key', env.API_KEY).send({ event: 'call_ended' }).expect(401);
@@ -148,9 +143,7 @@ describe('Interactive API documentation', () => {
         const { description: _description, ...schema } = property as Record<string, unknown>;
         return [key, schema];
       }));
-      const expected = name === 'create_appointment'
-        ? Object.fromEntries(Object.entries(properties).map(([key, property]) => [key, { type: (property as { type: string }).type }]))
-        : properties;
+      const expected = properties;
       expect(parameters, name).toEqual(expected);
     }
   });

@@ -1,3 +1,5 @@
+import { verifyAppointmentUpgrade } from './appointment-upgrade.js';
+import { appointmentWorkflowTests } from './appointment-workflow.database.js';
 import { afterAll, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 import EmbeddedPostgres from 'embedded-postgres';
 import { Pool } from 'pg';
@@ -60,6 +62,8 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     admin = new Pool(connectionOptions(env)); await admin.query(`CREATE SCHEMA "${schema}"`);
     // Exercise the actual committed Prisma migrations, not a mock or db push.
     await promisify(execFile)(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DIRECT_URL: target.toString(), DATABASE_URL: target.toString() }, timeout: 60000, windowsHide: true });
+    await promisify(execFile)(process.execPath,['node_modules/prisma/build/index.js','migrate','status'],{
+      env:{...process.env,DIRECT_URL:target.toString(),DATABASE_URL:target.toString()},timeout:60000,windowsHide:true});
     db1 = createDatabase(env); db2 = createDatabase(env);
     const b = demoBusiness('demo-business', 'integration-calendar', 'agent-demo');
     await db1.prisma.business.create({ data: { ...b, operatingHours: b.operatingHours as unknown as Prisma.InputJsonObject } });
@@ -67,7 +71,9 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await db1.prisma.service.createMany({ data: demoServices() });
   }, 90000);
   beforeEach(async () => {
-    await db1.prisma.$transaction([db1.prisma.estimateLine.deleteMany(), db1.prisma.estimate.deleteMany(),
+    await db1.prisma.$transaction([db1.prisma.appointmentChange.deleteMany(),db1.prisma.appointmentServiceItem.deleteMany(),
+      db1.prisma.appointmentAction.deleteMany(),db1.prisma.appointmentSlot.deleteMany(),db1.prisma.appointmentVerification.deleteMany(),
+      db1.prisma.estimateLine.deleteMany(), db1.prisma.estimate.deleteMany(),
       db1.prisma.pricingContext.deleteMany(), db1.prisma.smsNotification.deleteMany(), db1.prisma.callLog.deleteMany(),
       db1.prisma.webhookReceipt.deleteMany(), db1.prisma.lead.deleteMany(), db1.prisma.appointment.deleteMany(),
       db1.prisma.bookingAttempt.deleteMany(), db1.prisma.customer.deleteMany()]);
@@ -480,16 +486,18 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       .send({ name: 'Unapproved', description: 'Unapproved edit', aliases: [], durationMinutes: 30 }).expect(409);
     await request(app).get(operator).set('x-api-key', bicycle).expect(401);
     await expect(db1.prisma.business.update({ where: { id: bicycle }, data: { activeConfigurationId: initialId } })).rejects.toThrow();
-    await send(painting, 'check_availability', { service_id: paintService.service_id, date: '2026-10-12' }).expect(409);
-    await send(bicycle, 'check_availability', { service_id: paintService.service_id, date: '2026-10-12' }).expect(404);
+    await send(painting, 'check_availability', { service_ids: paintIds, date: '2026-10-12' }).expect(200).expect(({body})=>expect(body.status).toBe('missing_information'));
+    await send(bicycle, 'check_availability', { service_ids: paintIds, date: '2026-10-12' }).expect(404);
     await send(bicycle, 'create_lead', { service_requested: 'tune-up', notes: 'Please call', lead_request_id: 'test-lead' }).expect(409);
 
-    const available = await send(bicycle, 'check_availability', { service_id: bikeService.service_id, date: '2026-10-12' }).expect(200);
-    const booked = await send(bicycle, 'create_appointment', callBooking({
-      service_id: bikeService.service_id, appointment_start: available.body.available_slots[0].start,
-    })).expect(200);
+    const available = await send(bicycle, 'check_availability', { service_ids:bikeIds,service_address:'123 Example St',date:'2026-10-12' }).expect(200);
+    const prepared=await send(bicycle,'prepare_action',{action:'CREATE_APPOINTMENT',request_id:'visit',slot_id:available.body.available_slots[0].slot_id,
+      customer_name:'Example Caller',customer_phone:'+15195550123'},{call:{transcript_object:[]}}).expect(200);
+    const token={action_token:prepared.body.action_token};
+    const booked=await send(bicycle,'create_appointment',token,{call:{transcript_object:[{role:'agent',content:prepared.body.question},{role:'user',content:'Yes'}]}}).expect(200);
+    expect(booked.body.status).toBe('confirmed');
     expect(await db1.prisma.appointment.findUnique({ where: { id: booked.body.appointment_id } })).toMatchObject({ businessId: bicycle, serviceId: bikeService.service_id });
-    await db1.prisma.bookingAttempt.update({ where: { businessId_bookingRequestId: { businessId: bicycle, bookingRequestId: booked.body.booking_request_id } }, data: { state: 'INSERTING' } });
+    await db1.prisma.bookingAttempt.update({ where: { businessId_bookingRequestId: { businessId: bicycle, bookingRequestId: prepared.body.action_token } }, data: { state: 'INSERTING' } });
     const bikeRevision = await stage(bicycle, 'bicycle', 'v2', 'Leave the bicycle in the garage.', true);
     await approve(bicycle, bikeRevision);
     await expect(config.activate(bicycle, bikeRevision.version!.id, otherId, 'operator-test', 'PUBLISH')).rejects.toMatchObject({ code: 'UNRESOLVED_BOOKINGS' });
@@ -519,9 +527,9 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(failed.version).toBeNull();
     expect((await config.activeKnowledge(painting)).id).toBe(initialId);
     const protections = await db1.prisma.$queryRawUnsafe<{ relrowsecurity: boolean }[]>(
-      "SELECT relrowsecurity FROM pg_class WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1) AND relname IN ('ImportBatch', 'ImportSource', 'ConfigurationVersion', 'ServiceProfile', 'KnowledgeEntry', 'ConfigurationActivation', 'KnowledgeGap', 'PricingContext', 'PricingContextService', 'Estimate', 'EstimateLine')", schema,
+      "SELECT relrowsecurity FROM pg_class WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = $1) AND relname IN ('ImportBatch', 'ImportSource', 'ConfigurationVersion', 'ServiceProfile', 'KnowledgeEntry', 'ConfigurationActivation', 'KnowledgeGap', 'PricingContext', 'PricingContextService', 'Estimate', 'EstimateLine','AppointmentSlot','AppointmentAction','AppointmentVerification','AppointmentChange','AppointmentServiceItem','AppointmentSlotService')", schema,
     );
-    expect(protections).toEqual(Array.from({ length: 11 }, () => ({ relrowsecurity: true })));
+    expect(protections).toEqual(Array.from({ length: 17 }, () => ({ relrowsecurity: true })));
   }, 30000);
 
   it('can activate an approved client workbook in live mode and blocks a distinct fixture', async () => {
@@ -545,6 +553,8 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       .rejects.toMatchObject({ code: 'FIXTURE_CONFIGURATION' });
     expect((await service.activeKnowledge(businessId)).id).toBe(versionId);
   });
+
+  appointmentWorkflowTests(()=>[db1,db2],tenant);
 
   function pricingHarness() {
     let clock = now();
@@ -609,6 +619,18 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     return { config, fixtureEnv, buildApp, peer, stage, publish, setup, send, match, area, context,
       setClock: (value: Date) => { clock = value; } };
   }
+
+  it('upgrades populated Phase 3 bookings and estimates with the committed migration',async()=>{
+    const h=pricingHarness(),id='upgrade-painting';
+    await h.setup(id,'painting');
+    const walls=await h.match(id,'walls'),service_area=await h.area(id,walls.service_ids);
+    const context=await h.context(id,{...walls,service_area});
+    const result=await h.send(id,'calculate_estimate',{pricing_context_id:context.pricing_context_id,service_area,
+      service_ids:walls.service_ids,estimate_request_id:'upgrade',inputs:[{service_id:walls.service_ids[0],fields:[{field_id:'wall_area',unit:'sq_ft_wall',value:'416'}]}]}).expect(200);
+    expect(result.body.status).toBe('estimated');
+    const appointment=await services().a.create(booking());
+    await verifyAppointmentUpgrade(admin!,schema,['demo-business',id],appointment.appointment_id,result.body.estimate_id);
+  },30000);
 
   it('prices the full painting project, persists exact amounts and retries once across connections', async () => {
     const h = pricingHarness(), paint = 'estimate-painting';
