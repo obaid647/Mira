@@ -103,8 +103,7 @@ function coveredArea(business: Business, binding: PricingBinding, scope: Service
   const expiry = verifiedAreaExpiry(evidence.area_token, secret, { businessId: business.id, callId: binding.retellCallId,
     versionId: binding.versionId, revision: binding.publicationRevision, serviceIds: scope.map(service => service.id), location: evidence.location }, now);
   if (!expiry) return { status: 'verification_required' as const };
-  const location = createHmac('sha256', secret).update(JSON.stringify(['mira-pricing-area-v1',
-    business.id, binding.retellCallId, normalizeLocation(evidence.location)])).digest('hex');
+  const location = pricingAreaFingerprint(secret,business.id,binding.retellCallId,evidence.location);
   return { status: 'eligible' as const, fingerprint: location, expiry, sources: coverage.flatMap(result => result.sources) };
 }
 
@@ -250,4 +249,8 @@ export class PricingService {
       tax_status: z.enum(['included', 'excluded']).parse(estimate.taxStatus), total_low: estimate.totalLow.toFixed(scale), total_high: estimate.totalHigh.toFixed(scale),
       assumptions: z.array(estimateAssumption).parse(estimate.assumptions), non_binding: true, requires_staff_review: true };
   }
+}
+
+export function pricingAreaFingerprint(secret:string,businessId:string,callId:string,location:Parameters<typeof normalizeLocation>[0]) {
+  return createHmac('sha256',secret).update(JSON.stringify(['mira-pricing-area-v1',businessId,callId,normalizeLocation(location)])).digest('hex');
 }

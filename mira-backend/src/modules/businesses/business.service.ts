@@ -23,15 +23,19 @@ export async function businessInformation(store: Store, b: Business, now: () => 
   const localTime = DateTime.fromJSDate(now(), { zone: b.timezone });
   const areaAvailable = areaCheckAvailable(b, areaSecret);
   const [services, knowledgeSearch] = await Promise.all([
-    (publication.directBooking && b.calendarId) || (pricingInstalled && publication.pricing?.enabled)
+    (publication.appointmentTypes.length && b.calendarId) || (publication.directBooking && b.calendarId) || (pricingInstalled && publication.pricing?.enabled)
       ? store.services(b.id, publication.versionId) : [],
     store.hasKnowledge(b.id, publication.versionId),
   ]);
+  const bookableTypes=publication.appointmentTypes.filter(t=>b.calendarId && t.ai_bookable && t.staff_review_required===false
+    && (!t.calendar_ref || t.calendar_ref===b.calendarId) && (t.purpose!=='direct'||publication.directBooking)
+    && services.some(s=>s.active && s.profile?.appointmentTypeIds?.includes(t.appointment_type_id)));
   const publicContact = contact(b);
   return { ...publicationMetadata(b), name: b.name, ...publicContact, marketing_email: publication.marketingEmail ?? null,
     timezone: b.timezone, operating_hours: b.operatingHours, service_area: b.serviceArea,
     capabilities: {
-      direct_booking: !!(publication.directBooking && b.calendarId) && services.some(service => service.active && service.durationMinutes !== null),
+      appointment_booking: bookableTypes.length>0,
+      direct_booking: bookableTypes.some(t=>t.purpose==='direct'),
       lead_capture: publication.leadCapture,
       estimates: pricingInstalled && estimatesAvailable(b, services, localTime.toISODate()!, areaAvailable),
       knowledge_search: knowledgeSearch, customer_verification: false, transfer: false, reminders: false,

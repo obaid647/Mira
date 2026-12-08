@@ -147,7 +147,7 @@ export class ConfigurationService {
       if (action === 'ROLLBACK' && !await tx.configurationActivation.findFirst({ where: { businessId, versionId }, select: { id: true } })) {
         throw conflict('CONFIGURATION_NEVER_PUBLISHED', 'Rollback requires a previously active version for this business.');
       }
-      if (await tx.bookingAttempt.findFirst({ where: { businessId, state: { in: ['PREPARED', 'INSERTING'] } }, select: { bookingRequestId: true } })) {
+      if (await tx.bookingAttempt.findFirst({ where: { businessId, state: { in: ['PREPARED', 'INSERTING'] } }, select: { bookingRequestId: true } }) || await tx.appointmentAction.count({where:{businessId,state:{in:['EXECUTING','UNCERTAIN','REVIEW']}}})) {
         throw conflict('UNRESOLVED_BOOKINGS', 'Reconcile unresolved bookings before activating a configuration.');
       }
       const config = target.configuration as unknown as ImportedConfiguration;

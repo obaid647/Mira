@@ -3,7 +3,7 @@ import { serviceLocation } from '../service-area/service-area.schema.js';
 import { serviceId, serviceIds, serviceInput } from '../services/service.schema.js';
 
 const fieldId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/);
-const area = z.strictObject({ location: serviceLocation, area_token: z.string().min(1).max(80).optional() });
+export const area = z.strictObject({ location: serviceLocation, area_token: z.string().min(1).max(80).optional() });
 const rawValue = z.union([z.string().trim().min(1).max(200), z.boolean(), z.null()]);
 const inputField = z.strictObject({
   field_id: fieldId,

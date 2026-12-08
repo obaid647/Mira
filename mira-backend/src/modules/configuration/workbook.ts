@@ -139,6 +139,8 @@ const appointment = z.object({
   appointment_type_id: id, name: text(200), purpose: z.enum(['direct', 'assessment']), location: z.enum(['on_site', 'at_business', 'remote']),
   duration_minutes: whole(1, 1440), ai_bookable: bool, staff_review_required: bool,
   buffer_before_minutes: whole(0, 1440), buffer_after_minutes: whole(0, 1440), lead_time_minutes: whole(0, 525600),
+  reschedule_allowed: bool.optional(), cancel_allowed: bool.optional(), estimate_required: bool.optional(),
+  reschedule_notice_minutes: whole(0, 525600).optional(), cancel_notice_minutes: whole(0, 525600).optional(),
   calendar_ref: text(1024).optional(), fee_policy: text(500).optional(),
 }).strict();
 const hours = z.object({
@@ -168,6 +170,7 @@ const optionalHeaders = new Set([
   'aliases', 'inclusions', 'exclusions', 'restrictions', 'appointment_type_ids', 'emergency_eligible',
   'quantity_field_id', 'unit', 'effective_to', 'materials_included', 'notes', 'allowed_values',
   'approved_default', 'validation_min', 'validation_max', 'required_value_for_estimate', 'nonzero_group',
+  'reschedule_allowed', 'cancel_allowed', 'estimate_required', 'reschedule_notice_minutes', 'cancel_notice_minutes',
   'estimates_enabled', 'calendar_ref', 'fee_policy', 'opens_local',
   'closes_local', 'region', 'city', 'postal_prefix', 'service_ids',
 ]);
@@ -365,6 +368,7 @@ export function validateWorkbook(input: ReturnType<typeof readWorkbook>) {
     }
   }
   for (const row of appointmentTypes) {
+    if (row.estimate_required && !business?.estimates_enabled) issue('Appointments', row.sourceRow, 'An estimate prerequisite requires estimates to be enabled.');
     if (row.ai_bookable && row.staff_review_required) issue('Appointments', row.sourceRow, 'An appointment requiring staff review cannot be AI-bookable.');
     if (/demo[_ -]?calendar/i.test(row.calendar_ref ?? '')) issue('Appointments', row.sourceRow, 'Use the tenant selected calendar or leave the reference blank.');
   }

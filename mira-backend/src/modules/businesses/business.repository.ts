@@ -23,7 +23,7 @@ function decode(row: Prisma.BusinessGetPayload<{ include: typeof businessRelatio
       fixture: active.batch.classification === 'FIXTURE',
       publicEmail: approved.business.public_email, marketingEmail: approved.business.marketing_email,
       directBooking: approved.business.direct_booking_enabled, leadCapture: approved.business.lead_capture_enabled,
-      serviceAreaCheck: approved.business.service_area_check_enabled, areas: approved.areas,
+      verificationRequired: approved.business.verification_required, serviceAreaCheck: approved.business.service_area_check_enabled, areas: approved.areas,
       appointmentTypes: approved.appointmentTypes,
       pricing: publishedPricing(approved, active.label, active.batch.sources[0]?.sha256),
     } : undefined };
