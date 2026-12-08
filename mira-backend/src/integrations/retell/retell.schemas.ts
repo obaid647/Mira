@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { availabilitySchema, retellBookingSchema } from '../../modules/appointments/appointment.schema.js';
+import { appointmentTools } from '../../modules/appointments/workflow.schema.js';
 import { serviceId, serviceIds, serviceInput } from '../../modules/services/service.schema.js';
 import { leadSchema } from '../../modules/leads/lead.schema.js';
 import { businessFacts } from '../../modules/businesses/business.service.js';
@@ -18,8 +18,7 @@ export const retellArguments = {
   calculate_estimate: calculateEstimateInput,
   log_knowledge_gap: z.object({ reason: z.enum(gapReasons), service_id: serviceId.optional(),
     question_summary: z.string().trim().min(2).max(160) }).strict(),
-  check_availability: availabilitySchema.omit({ business_id: true }),
-  create_appointment: retellBookingSchema,
+  ...appointmentTools,
   create_lead: leadSchema.omit({ business_id: true }),
 } as const;
 export type RetellFunction = keyof typeof retellArguments;

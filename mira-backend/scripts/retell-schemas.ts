@@ -1,3 +1,4 @@
+import { appointmentContract } from '../src/integrations/retell/appointment-contract.js';
 import { z } from 'zod';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { retellArguments } from '../src/integrations/retell/retell.schemas.js';
@@ -14,7 +15,16 @@ const descriptions: Record<string, string> = {
   region: 'The state, province, or other region of the service location.',
   city: 'The city or town of the service location.',
   postal_code: 'The postal code of the service location. Do not include a street address.',
-  appointment_start: 'Copy the selected slot start exactly, including its timezone offset.',
+  slot_id: 'Copy the selected slot_id from check_availability for this exact request and call.',
+  action_token: 'Copy the original prepared action token. Reuse it for status and retries.',
+  authorization: 'Copy the private verification grant returned for this call.',
+  challenge_id: 'Copy the challenge identifier. Never include a verification code in the tool arguments.',
+  appointment_id: 'Copy the verified appointment selection from lookup_appointment.',
+  request_id: 'Assign once for this proposal and reuse on retry. Use a fresh ID for corrected details.',
+  appointment_type_id: 'Use an eligible published type ID shared by the requested services.',
+  date_from: 'First local date in an inclusive search range. Supply date_to as well.',
+  date_to: 'Last local date in an inclusive search range.',
+  date: 'Search this local date. Omit all date fields to find the earliest available appointment.',
   sms_consent: 'Set true only after the caller agrees to receive a confirmation text at customer_phone.',
   lead_request_id: 'Use the same request identifier and arguments when retrying a lead.',
   pricing_context_id: 'Copy the unexpired ID from get_pricing_requirements for this exact scope. Refresh it if scope, location, or publication changes.',
@@ -24,6 +34,7 @@ const descriptions: Record<string, string> = {
 };
 
 const toolDescriptions: Partial<Record<keyof typeof retellArguments, string>> = {
+  ...Object.fromEntries(Object.entries(appointmentContract).map(([name,s])=>[name,s.description])),
   get_pricing_requirements: 'Get questions and approved input rules for the complete supported get_services scope, then set up a short-lived pricing context.',
   calculate_estimate: 'Calculate a preliminary, non-binding range based on supplied details. If estimated, read the tax status and assumptions and say that the range may change and requires staff review before an official quote.',
 };
@@ -39,13 +50,6 @@ for (const [name, schema] of Object.entries(retellArguments)) {
         descriptions[key] ?? property.description ?? 'Verified caller information for ' + key.replaceAll('_', ' ') + '.';
     }
   }
-  // The dashboard accepts primitive properties. Server and OpenAPI validation keep the full constraints.
-  const output = name === 'create_appointment' ? {
-    ...json, properties: Object.fromEntries(Object.entries(json.properties ?? {}).map(([key, value]) => {
-      const property = value as { type: string; description: string };
-      return [key, { type: property.type, description: property.description }];
-    })),
-  } : json;
-  await writeFile('docs/retell-functions/' + name + '.json', JSON.stringify(output, null, 2) + '\n');
+  await writeFile('docs/retell-functions/' + name + '.json', JSON.stringify(json, null, 2) + '\n');
 }
 console.log(`Wrote ${Object.keys(retellArguments).length} shared Retell parameter schemas.`);

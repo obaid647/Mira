@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { DateTime } from 'luxon';
+import { appointmentTools, outcome } from '../modules/appointments/workflow.schema.js';
+import { appointmentContract } from '../integrations/retell/appointment-contract.js';
 import { hoursSchema } from '../modules/businesses/business.schema.js';
 import { callSchema } from '../integrations/retell/retell.adapter.js';
 import { retellArguments, type RetellFunction } from '../integrations/retell/retell.schemas.js';
@@ -38,8 +39,6 @@ const knowledgeSource = z.object({ question_id: z.string(), section: z.string(),
 const coverageStatus = z.enum(['supported', 'unsupported', 'ambiguous']);
 
 export function createOpenApiDocument(now: Date) {
-  let exampleDay = DateTime.fromJSDate(now, { zone: 'America/Toronto' }).plus({ days: 1 }).startOf('day');
-  while (exampleDay.weekday > 5) exampleDay = exampleDay.plus({ days: 1 });
   const errors = {
     '400': jsonResponse('Error', 'INVALID_REQUEST: malformed JSON or invalid arguments.'),
     '401': jsonResponse('Error', 'UNAUTHORIZED: invalid signature, credential, or tenant routing.'),
@@ -65,10 +64,10 @@ export function createOpenApiDocument(now: Date) {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Mira API', version: '0.4.0',
+      title: 'Mira API', version: '0.5.0',
       description: [
         'Retell functions require a tenant tools key and a fresh Retell signature over the exact request body. The backend resolves the tenant from the signed agent and called number. Start with get_business_information.',
-        'Use IDs from verified service matches. Copy the returned slot start into the appointment request.',
+        'Use IDs from verified service matches. Select an opaque slot and prepare the exact action before requesting confirmation.',
         '**Calculating an estimate and creating appointments or leads perform real writes.** Reuse the same estimate_request_id or lead_request_id and arguments on retry. The backend assigns booking request IDs. Agreed booking confirmation SMS is dispatched after the call.',
       ].join('\n\n'),
     },
@@ -107,14 +106,9 @@ export function createOpenApiDocument(now: Date) {
         'CalculateEstimateInput', 'Estimate', { pricing_context_id: '00000000-0000-4000-8000-000000000001', service_ids: ['VERIFIED_SERVICE_ID'],
           estimate_request_id: 'estimate:1', inputs: [{ service_id: 'VERIFIED_SERVICE_ID', fields: [{ field_id: 'quantity', value: '1.5', unit: 'hour' }] }] },
         'Only an estimated status includes a range. State its tax status and assumptions. Every range is preliminary, based on details supplied, subject to change and requires staff review before becoming an official quote. Reuse the request ID and arguments for a retry.') },
-      '/api/retell/check-availability': { post: functionOperation('check_availability', 'Find available appointment slots', 'AvailabilityInput', 'Availability',
-        { service_id: 'REPLACE_WITH_VERIFIED_SERVICE_ID', date: exampleDay.toISODate(), period: 'morning' },
-        'Returns up to three available slots for approved direct-booking services.') },
-      '/api/retell/create-appointment': { post: functionOperation('create_appointment', 'Create an appointment', 'BookingInput', 'Appointment', {
-        service_id: 'REPLACE_WITH_VERIFIED_SERVICE_ID', customer_name: 'Sample Caller', customer_phone: '+15195550123',
-        service_address: '123 Example Street', appointment_start: exampleDay.set({ hour: 9 }).toISO(),
-        problem_description: 'Customer request', sms_consent: false,
-      }, 'Books an approved direct service using an exact available slot. Confirmation SMS requires explicit consent and waits for call completion.') },
+      ...Object.fromEntries(Object.entries(appointmentContract).map(([name,spec])=>[
+        '/api/retell/'+name.replaceAll('_','-'),{post:functionOperation(name as RetellFunction,name.replaceAll('_',' '),name+'Input','AppointmentOutcome',spec.example,spec.description)},
+      ])),
       '/api/retell/create-lead': { post: functionOperation('create_lead', 'Save a lead', 'LeadInput', 'Lead',
         { service_requested: 'service request', notes: 'Callback requested', urgency: 'routine', lead_request_id: 'lead:one' },
         'Records a lead for a business with lead capture enabled. Reuse the request ID and arguments when retrying.') },
@@ -142,7 +136,8 @@ export function createOpenApiDocument(now: Date) {
         PricingRequirementsInput: inputSchema(retellArguments.get_pricing_requirements),
         CalculateEstimateInput: inputSchema(retellArguments.calculate_estimate),
         PricingRequirements: inputSchema(requirementsResponse), Estimate: inputSchema(estimateResponse),
-        AvailabilityInput: inputSchema(retellArguments.check_availability), BookingInput: inputSchema(retellArguments.create_appointment),
+        ...Object.fromEntries(Object.entries(appointmentTools).map(([name,schema])=>[name+'Input',inputSchema(schema)])),
+        AppointmentOutcome:inputSchema(outcome),
         LeadInput: inputSchema(retellArguments.create_lead), RetellCall: inputSchema(callSchema), WebhookInput: inputSchema(webhookPayloadSchema),
         Health: inputSchema(z.object({ success, status: z.literal('ok') })),
         Ready: inputSchema(z.object({ success, status: z.literal('ready') })),
@@ -151,7 +146,7 @@ export function createOpenApiDocument(now: Date) {
           marketing_email: z.string().nullable(), timezone: z.string(), operating_hours: hoursSchema,
           service_area: z.array(z.string()), current_local_time: z.iso.datetime({ offset: true }),
           capabilities: z.object({
-            direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.boolean(), knowledge_search: z.boolean(),
+            appointment_booking: z.boolean(), direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.boolean(), knowledge_search: z.boolean(),
             customer_verification: z.literal(false), transfer: z.literal(false), reminders: z.literal(false), service_area_check: z.boolean(),
           }),
           sources: workbookSources,
@@ -170,13 +165,6 @@ export function createOpenApiDocument(now: Date) {
           area_token: z.string().optional(), expires_at: z.iso.datetime().optional(),
         })),
         KnowledgeGap: inputSchema(z.object({ ...publication, status: z.literal('logged') })),
-        Availability: inputSchema(z.object({
-          ...sample, timezone: z.string(), available_slots: z.array(z.object({ start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }) })).max(3),
-        })),
-        Appointment: inputSchema(z.object({
-          ...sample, appointment_id: z.string(), booking_request_id: z.string(), status: z.literal('confirmed'),
-          appointment_start: z.iso.datetime({ offset: true }), message: z.string(),
-        })),
         Lead: inputSchema(z.object({ success, lead_id: z.string(), status: z.literal('open'), message: z.string() })),
         Error: inputSchema(z.object({ success: z.literal(false), error_code: z.string(), message: z.string(), request_id: z.string() })),
       },

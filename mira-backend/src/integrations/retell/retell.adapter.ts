@@ -41,9 +41,10 @@ export async function adaptFunction<Name extends RetellFunction>(req: RawRequest
     throw new AppError('BUSINESS_CONFIGURATION_UNPUBLISHED', 'Business information is currently unavailable.', 503);
   }
   const args = retellArguments[name].parse(envelope.args) as z.output<(typeof retellArguments)[Name]>;
-  const context = { callId: envelope.call.call_id, agentId: envelope.call.agent_id,
+  const transcript = z.array(z.object({ role: z.enum(['agent','user']), content: z.string().max(12000) })).max(1200).safeParse(req.body.call?.transcript_object);
+  const context = { turns: transcript.success ? transcript.data : undefined, callId: envelope.call.call_id, agentId: envelope.call.agent_id,
     callerNumber: optionalCaller(envelope.call.from_number), configurationVersionId: publication.versionId, publicationRevision: publication.revision };
   const startup = name === 'get_business_information' && !Object.keys(args).length;
-  if (!startup && !await store.callContext(business.id, context)) throw contextRequired();
+  if (!startup && name !== 'get_action_status' && !await store.callContext(business.id, context)) throw contextRequired();
   return { args, context, business };
 }
