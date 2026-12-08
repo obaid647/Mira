@@ -79,6 +79,8 @@ export class GoogleConnectionService {
         }
       } else selected = null;
       if (unresolved.some(a => a.calendarId !== selected)) throw conflict();
+      if ((selected!==c.selectedCalendarId || grant.subject!==c.googleSubject) && await this.db.appointmentAction.count({
+        where:{businessId:s.businessId,state:{in:['EXECUTING','UNCERTAIN','REVIEW']}}})) throw conflict();
       assertHeld();
       await this.db.$transaction(async tx => {
         await tx.googleCalendarConnection.update({ where: { businessId: s.businessId, version: c.version }, data: { googleSubject: grant.subject, accountEmail: grant.email, scopes: grant.scopes, selectedCalendarId: selected, encryptedToken: this.encryption.encrypt(refresh, s.businessId, c.id), status: selected ? 'CONNECTED' : 'NOT_SELECTED', version: { increment: 1 } } });
@@ -101,7 +103,8 @@ export class GoogleConnectionService {
       let selected;
       try { selected = await this.provider.calendar(this.token(c), calendarId); } catch { throw calendarUnavailable(); }
       const pending = await this.db.bookingAttempt.count({ where: { businessId, state: { in: ['PREPARED', 'INSERTING'] } } });
-      if (pending && selected.id !== c.selectedCalendarId) throw conflict();
+      if (selected.id!==c.selectedCalendarId && (pending || await this.db.appointmentAction.count({
+        where:{businessId,state:{in:['EXECUTING','UNCERTAIN','REVIEW']}}}))) throw conflict();
       assertHeld();
       await this.db.$transaction(async tx => {
         await tx.googleCalendarConnection.update({ where: { businessId, version: c.version }, data: { selectedCalendarId: selected.id, status: 'CONNECTED', version: { increment: 1 } } });
