@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "CREATE_APPOINTMENT",
+        "RESCHEDULE_APPOINTMENT",
+        "CANCEL_APPOINTMENT",
+        "WITHDRAW"
+      ],
+      "description": "Verified caller information for action."
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Assign once for this proposal and reuse on retry. Use a fresh ID for corrected details."
+    },
+    "slot_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the selected slot_id from check_availability for this exact request and call."
+    },
+    "appointment_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the verified appointment selection from lookup_appointment."
+    },
+    "authorization": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the private verification grant returned for this call."
+    },
+    "action_token": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the original prepared action token. Reuse it for status and retries."
+    },
+    "customer_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "description": "Verified caller information for customer name."
+    },
+    "customer_phone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "description": "Verified caller information for customer phone."
+    },
+    "problem_description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Verified caller information for problem description."
+    },
+    "sms_consent": {
+      "type": "boolean",
+      "description": "Set true only after the caller agrees to receive a confirmation text at customer_phone."
+    },
+    "estimate_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Verified caller information for estimate id."
+    }
+  },
+  "required": [
+    "action",
+    "request_id"
+  ],
+  "additionalProperties": false,
+  "description": "Freeze the selected action and details. Read the returned question exactly and wait for a separate explicit answer. Use WITHDRAW after a correction or withdrawal."
+}

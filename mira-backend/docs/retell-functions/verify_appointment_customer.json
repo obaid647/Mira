@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "challenge_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the challenge identifier. Never include a verification code in the tool arguments."
+    }
+  },
+  "required": [
+    "challenge_id"
+  ],
+  "additionalProperties": false,
+  "description": "Check the challenge using the approved private capture channel. Never ask the caller to speak a code or include it in tool arguments."
+}

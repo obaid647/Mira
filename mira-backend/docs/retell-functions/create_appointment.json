@@ -1,42 +1,16 @@
 {
   "type": "object",
   "properties": {
-    "service_id": {
+    "action_token": {
       "type": "string",
-      "description": "Copy the service_id from a verified get_services match."
-    },
-    "customer_name": {
-      "type": "string",
-      "description": "Verified caller information for customer name."
-    },
-    "customer_phone": {
-      "type": "string",
-      "description": "Verified caller information for customer phone."
-    },
-    "service_address": {
-      "type": "string",
-      "description": "Verified caller information for service address."
-    },
-    "appointment_start": {
-      "type": "string",
-      "description": "Copy the selected slot start exactly, including its timezone offset."
-    },
-    "problem_description": {
-      "type": "string",
-      "description": "Verified caller information for problem description."
-    },
-    "sms_consent": {
-      "type": "boolean",
-      "description": "Set true only after the caller agrees to receive a confirmation text at customer_phone."
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the original prepared action token. Reuse it for status and retries."
     }
   },
   "required": [
-    "service_id",
-    "customer_name",
-    "customer_phone",
-    "service_address",
-    "appointment_start",
-    "problem_description"
+    "action_token"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "description": "Book the exact confirmed prepared appointment. Announce success only for confirmed."
 }

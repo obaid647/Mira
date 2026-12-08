@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "phone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "description": "Verified caller information for phone."
+    }
+  },
+  "required": [
+    "phone"
+  ],
+  "additionalProperties": false,
+  "description": "Check for private verification capture and explicit verification SMS consent. Follow staff fallback when returned."
+}
