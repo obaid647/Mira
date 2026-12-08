@@ -7,7 +7,145 @@ datasource db {
   provider = "postgresql"
 }
 
+
+enum AppointmentOperation {
+  CREATE_APPOINTMENT
+  RESCHEDULE_APPOINTMENT
+  CANCEL_APPOINTMENT
+}
+enum ActionState {
+  PREPARED
+  WITHDRAWN
+  EXECUTING
+  UNCERTAIN
+  COMPLETED
+  FAILED
+  REVIEW
+}
+
+model AppointmentSlot {
+  id String @id @default(uuid())
+  businessId String
+  callLogId String
+  versionId String
+  publicationRevision Int
+  calendarId String
+  googleSubject String?
+  appointmentId String?
+  appointmentRevision Int?
+  scope Json
+  startTime DateTime @db.Timestamptz(3)
+  endTime DateTime @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  call CallLog @relation(fields: [callLogId,businessId], references: [id,businessId], onDelete: Cascade)
+  version ConfigurationVersion @relation(fields: [versionId,businessId], references: [id,businessId], onDelete: Restrict)
+  appointment Appointment? @relation(fields: [appointmentId,businessId], references: [id,businessId], onDelete: Restrict)
+  actions AppointmentAction[]
+  services AppointmentSlotService[]
+  @@unique([id,businessId,versionId])
+  @@unique([id,businessId,callLogId,versionId,publicationRevision],map:"slot_binding_key")
+  @@index([expiresAt])
+}
+
+model AppointmentSlotService {
+  slotId String
+  businessId String
+  versionId String
+  serviceId String
+  slot AppointmentSlot @relation(fields:[slotId,businessId,versionId],references:[id,businessId,versionId],onDelete:Cascade)
+  profile ServiceProfile @relation(fields:[versionId,businessId,serviceId],references:[versionId,businessId,serviceId],onDelete:Restrict)
+  @@id([slotId,businessId,versionId,serviceId])
+}
+
+model AppointmentAction {
+  id String @id @default(uuid())
+  businessId String
+  callLogId String
+  versionId String
+  publicationRevision Int
+  requestId String
+  kind AppointmentOperation
+  state ActionState @default(PREPARED)
+  fingerprint String
+  payload Json
+  question String
+  turnCount Int
+  transcriptDigest String
+  evidence String?
+  grantId String?
+  slotId String?
+  appointmentId String?
+  appointmentRevision Int?
+  providerETag String?
+  outcome Json?
+  reservedStart DateTime? @db.Timestamptz(3)
+  reservedEnd DateTime? @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  call CallLog @relation(fields: [callLogId,businessId], references: [id,businessId], onDelete: Restrict)
+  version ConfigurationVersion @relation(fields: [versionId,businessId], references: [id,businessId], onDelete: Restrict)
+  slot AppointmentSlot? @relation(fields: [slotId,businessId,callLogId,versionId,publicationRevision], references: [id,businessId,callLogId,versionId,publicationRevision], onDelete: Restrict,map:"action_slot_binding")
+  appointment Appointment? @relation(fields: [appointmentId,businessId], references: [id,businessId], onDelete: Restrict)
+  authorization AppointmentVerification? @relation(fields: [grantId,businessId,callLogId], references: [id,businessId,callLogId], onDelete: Restrict)
+  history AppointmentChange[]
+  @@unique([businessId,callLogId,requestId])
+  @@unique([id,businessId])
+  @@index([businessId,state,reservedStart,reservedEnd])
+  @@index([expiresAt])
+}
+
+model AppointmentVerification {
+  id String @id @default(uuid())
+  businessId String
+  callLogId String
+  customerId String?
+  phoneDigest String
+  consentDigest String
+  codeDigest String?
+  attempts Int @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  scopes String[] @default([])
+  authorization String? @unique
+  authorizedUntil DateTime? @db.Timestamptz(3)
+  call CallLog @relation(fields: [callLogId,businessId], references: [id,businessId], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId,businessId], references: [id,businessId], onDelete: Restrict)
+  actions AppointmentAction[]
+  @@unique([id,businessId,callLogId])
+  @@index([businessId,phoneDigest,createdAt])
+  @@index([businessId,callLogId,createdAt])
+  @@index([expiresAt])
+}
+
+model AppointmentChange {
+  id String @id @default(uuid())
+  businessId String
+  appointmentId String
+  actionId String
+  revision Int
+  before Json?
+  after Json
+  providerOutcome String
+  notificationIntent String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  appointment Appointment @relation(fields: [appointmentId,businessId],references: [id,businessId],onDelete: Restrict)
+  action AppointmentAction @relation(fields: [actionId,businessId],references: [id,businessId],onDelete: Restrict)
+  @@unique([actionId,businessId])
+  @@unique([appointmentId,businessId,revision])
+}
+
+model AppointmentServiceItem {
+  appointmentId String
+  businessId String
+  serviceId String
+  name String
+  appointment Appointment @relation(fields: [appointmentId,businessId],references:[id,businessId],onDelete: Restrict)
+  service Service @relation(fields:[serviceId,businessId],references:[id,businessId],onDelete: Restrict)
+  @@id([appointmentId,businessId,serviceId])
+}
+
 enum AppointmentStatus {
+  CANCELLED
   CONFIRMED
 }
 
@@ -19,6 +157,7 @@ enum BookingState {
 }
 
 enum SmsState {
+  INVALIDATED
   PENDING
   CLAIMED
   ACCEPTED
@@ -126,6 +265,7 @@ model GoogleOAuthState {
 }
 
 model Service {
+  appointmentItems AppointmentServiceItem[]
   id                String  @id
   businessId        String
   name              String
@@ -146,6 +286,7 @@ model Service {
 }
 
 model Customer {
+  verifications AppointmentVerification[]
   id          String   @id @default(uuid())
   businessId  String
   name        String
@@ -162,13 +303,23 @@ model Customer {
 }
 
 model Appointment {
+  slots AppointmentSlot[]
+  actions AppointmentAction[]
+  changes AppointmentChange[]
+  items AppointmentServiceItem[]
+  revision Int @default(1)
+  typeId String?
+  typeName String?
+  providerETag String?
+  reservedStart DateTime? @db.Timestamptz(3)
+  reservedEnd DateTime? @db.Timestamptz(3)
   id                    String   @id @default(uuid())
   businessId            String
   customerId            String
   serviceId             String
   startTime             DateTime @db.Timestamptz(3)
   endTime               DateTime @db.Timestamptz(3)
-  serviceAddress        String
+  serviceAddress        String?
   problemDescription    String
   status                AppointmentStatus @default(CONFIRMED)
   googleCalendarEventId String   @unique
@@ -189,6 +340,8 @@ model Appointment {
 }
 
 model SmsNotification {
+  call CallLog? @relation(fields:[retellCallId,businessId],references:[retellCallId,businessId],onDelete:Restrict)
+  appointmentRevision Int @default(1)
   id            String @id @default(uuid())
   appointmentId String
   businessId    String
@@ -236,6 +389,11 @@ model BookingAttempt {
 }
 
 model CallLog {
+  @@unique([retellCallId,businessId])
+  smsNotifications SmsNotification[]
+  slots AppointmentSlot[]
+  actions AppointmentAction[]
+  verifications AppointmentVerification[]
   id            String @id @default(uuid())
   businessId    String
   retellCallId  String @unique
@@ -332,6 +490,8 @@ model ImportSource {
 }
 
 model ConfigurationVersion {
+  slots AppointmentSlot[]
+  actions AppointmentAction[]
   id               String @id @default(uuid())
   businessId       String
   batchId          String
@@ -357,6 +517,7 @@ model ConfigurationVersion {
 }
 
 model ServiceProfile {
+  appointmentSlots AppointmentSlotService[]
   versionId   String
   businessId  String
   serviceId   String
