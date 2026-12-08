@@ -14,8 +14,8 @@ export class NotificationRepository implements NotificationStore {
   async claimNext(): Promise<PendingSms | null> {
     // Use Prisma's schema-aware queries; raw SQL would use the connection's search_path.
     const ready: Prisma.SmsNotificationWhereInput = {
-      state: 'PENDING', appointment: { status: 'CONFIRMED' },
-      OR: [{ retellCallId: null }, { appointment: { calls: { some: { lifecycleRank: { gte: 2 } } } } }],
+      state: 'PENDING', eventKey:'booking-confirmation', appointment: { status: 'CONFIRMED' },
+      OR: [{ retellCallId: null }, { call: { lifecycleRank: { gte: 2 } } }],
     };
     const row = await this.db.smsNotification.findFirst({ where: ready, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, recipient: true, body: true } });
     if (!row) return null;

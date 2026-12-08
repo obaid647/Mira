@@ -12,6 +12,11 @@ import { occupied, overlaps, reserved, validateSlot } from './availability.servi
 import type { BookingNotifications } from '../notifications/notification.service.js';
 
 const recoveryError = () => new AppError('BOOKING_RECONCILIATION_REQUIRED', 'I cannot confirm that booking yet. Please leave a message for follow-up.', 503);
+export function bookingLocationMatches(event: CalendarEvent, attempt: Attempt): boolean {
+  const expected = attempt.snapshot.calendar_location;
+  return expected === undefined || (event.location ?? '') === expected;
+}
+
 export class AppointmentService {
   constructor(private store: Store, private calendar: Calendar, private lock: BookingLock, private now: () => Date, private notifications?: BookingNotifications) {}
   private wakeNotifications() {
@@ -24,7 +29,8 @@ export class AppointmentService {
   }
   private verifyEvent(event: CalendarEvent, a: Attempt) {
     if (event.id !== a.eventId || event.status !== 'confirmed' || event.businessId !== a.businessId || event.bookingRequestId !== a.bookingRequestId
-      || event.fingerprint !== a.fingerprint || event.start.getTime() !== a.startTime.getTime() || event.end.getTime() !== a.endTime.getTime()) throw recoveryError();
+      || event.fingerprint !== a.fingerprint || event.start.getTime() !== a.startTime.getTime() || event.end.getTime() !== a.endTime.getTime()
+      || !bookingLocationMatches(event, a)) throw recoveryError();
   }
   private verifyAttempt(a: Attempt, b: Business, fp: string, context?: CallContext) {
     if (a.businessId !== b.id || a.fingerprint !== fp || a.retellCallId !== (context?.callId ?? null)) throw new AppError('IDEMPOTENCY_CONFLICT', 'Please use a new identifier for a different booking attempt.', 409);
@@ -102,7 +108,7 @@ export class AppointmentService {
     if (!b.calendarId) throw calendarUnavailable();
     return calendarLock(b.calendarId, assertHeld => this.createLocked(normalized, b, undefined, assertHeld));
   }
-  private async createLocked(input: BookingInput, b: Business, context: CallContext | undefined, assertHeld: () => void) {
+  async createLocked(input: BookingInput, b: Business, context: CallContext | undefined, assertHeld: () => void, selected?: BookableService) {
     const fp = fingerprint(input);
     let a = await this.store.attempt(input.booking_request_id, b.id);
     if (a) {
@@ -114,7 +120,7 @@ export class AppointmentService {
       }
       if (a.state === 'FAILED') throw new AppError(a.failureCode ?? 'BOOKING_FAILED', 'That booking attempt failed. Please select a time and start a new attempt.', a.failureCode === 'SLOT_UNAVAILABLE' ? 409 : 503);
     }
-    const s = await requireService(this.store, b.id, input.service_id, context?.configurationVersionId);
+    const s = selected ?? await requireService(this.store, b.id, input.service_id, context?.configurationVersionId);
     const scheduling = { ...b, ...s.bookingPolicy };
     if (!a) {
       const slot = validateSlot(scheduling, s, new Date(input.appointment_start), this.now());
@@ -135,7 +141,7 @@ export class AppointmentService {
       assertHeld();
       if (found) {
         this.verifyEvent(found, a);
-        try { return await this.store.confirm(a, this.notifications?.enabled); } catch { throw recoveryError(); }
+        try { return await this.store.confirm(a, this.notifications?.enabled, found.etag); } catch { throw recoveryError(); }
       }
     }
     // A changed business/service configuration must not change an existing recovery snapshot.
@@ -144,7 +150,7 @@ export class AppointmentService {
       const slot = validateSlot(b, s, a.startTime, this.now());
       const padded = reserved(b, slot);
       if (slot.end.getTime() !== a.endTime.getTime() || padded.start.getTime() !== a.reservedStart.getTime() || padded.end.getTime() !== a.reservedEnd.getTime()) throw recoveryError();
-      const busy = await occupied(this.store, this.calendar, b, padded, a.bookingRequestId);
+      const busy = await occupied(this.store,this.calendar,b,padded,a.bookingRequestId);
       assertHeld();
       if (busy.some(v => overlaps(padded, v))) throw slotUnavailable();
     } catch (error) {
@@ -167,7 +173,7 @@ export class AppointmentService {
     }
     assertHeld();
     this.verifyEvent(event, a);
-    try { return await this.store.confirm(a, this.notifications?.enabled); } catch { throw recoveryError(); }
+    try { return await this.store.confirm(a, this.notifications?.enabled, event.etag); } catch { throw recoveryError(); }
   }
   async reconcile(a: Attempt) {
     await this.lock.withBusinessLock(a.businessId, async (_assertHeld, calendarLock) => {
