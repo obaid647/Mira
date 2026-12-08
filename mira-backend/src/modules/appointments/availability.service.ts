@@ -2,15 +2,11 @@ import { DateTime } from 'luxon';
 import type { Business, Interval, Service, Store } from '../../types/domain.js';
 import type { Calendar } from '../../integrations/google-calendar/calendar.types.js';
 import { calendarUnavailable, invalid, slotUnavailable } from '../../utils/errors.js';
-import { requireBusiness } from '../businesses/business.service.js';
-import { requireService } from '../services/service.service.js';
-import { requireCurrentConfiguration } from '../configuration/configuration.policy.js';
-
 export const overlaps = (a: Interval, b: Interval) => a.start < b.end && b.start < a.end;
 export function reserved(b: Business, slot: Interval): Interval {
   return { start: new Date(slot.start.getTime() - b.bufferBeforeMinutes * 60000), end: new Date(slot.end.getTime() + b.bufferAfterMinutes * 60000) };
 }
-function localDay(b: Business, date: string, now: Date) {
+export function localDay(b: Business, date: string, now: Date) {
   const day = DateTime.fromISO(date, { zone: b.timezone });
   const today = DateTime.fromJSDate(now, { zone: b.timezone }).startOf('day');
   if (!day.isValid || day.toISODate() !== date || day < today || day > today.plus({ days: b.bookingHorizonDays })) throw invalid('Please choose a valid date within the booking window.');
@@ -40,39 +36,65 @@ export function validateSlot(b: Business, s: Service, start: Date, now: Date): I
   if (!aligned || start.getTime() < now.getTime() + b.minimumNoticeMinutes * 60000 || !windows.some(w => padded.start >= w.start && padded.end <= w.end)) throw slotUnavailable();
   return slot;
 }
-export async function occupied(store: Store, calendar: Calendar, b: Business, range: Interval, exclude?: string): Promise<Interval[]> {
+export async function occupied(store: Store, calendar: Calendar, b: Business, range: Interval, exclude?: string, original?:{googleCalendarEventId:string;startTime:Date;endTime:Date}): Promise<Interval[]> {
   if (!b.calendarId) throw calendarUnavailable();
   const extra = (b.bufferBeforeMinutes + b.bufferAfterMinutes) * 60000;
   const queryRange = { start: new Date(range.start.getTime() - extra), end: new Date(range.end.getTime() + extra) };
-  const [busy, reservations] = await Promise.all([calendar.busy(b, queryRange), store.reservations(b.id, b.calendarId, queryRange, exclude)]);
-  return [...busy.map(v => reserved(b, v)), ...reservations];
+  const [busy, reservations] = await Promise.all([calendar.busy(b,queryRange),store.reservations(b.id,b.calendarId,queryRange,exclude)]);
+  let external=busy;
+  if (original && overlaps(queryRange,{start:original.startTime,end:original.endTime})) {
+    // FreeBusy can merge overlapping events. Only replace the portion covered by the verified original
+    // with individually identified busy events, preserving every interval outside it.
+    const window={start:new Date(Math.max(+original.startTime,+queryRange.start)),end:new Date(Math.min(+original.endTime,+queryRange.end))};
+    const others=await calendar.busyExcept?.(b,window,original.googleCalendarEventId);
+    if (!others) throw calendarUnavailable();
+    external=busy.flatMap(v=>!overlaps(v,window)?[v]:[
+      ...(v.start<window.start?[{start:v.start,end:window.start}]:[]),
+      ...(v.end>window.end?[{start:window.end,end:v.end}]:[]),
+    ]).concat(others);
+  }
+  return [...external.map(v => reserved(b, v)), ...reservations];
 }
-export class AvailabilityService {
-  constructor(private store: Store, private calendar: Calendar, private now: () => Date) {}
-  async check(input: { business_id: string; service_id: string; date: string; period: 'morning' | 'afternoon' | 'evening' | 'any' }, versionId?: string, revision?: number) {
-    const business = await requireBusiness(this.store, input.business_id);
-    requireCurrentConfiguration(business, versionId, revision);
-    const s = await requireService(this.store, business.id, input.service_id, versionId);
-    const b = { ...business, ...s.bookingPolicy };
-    const now = this.now();
-    const windows = openingWindows(b, input.date, now);
-    const day = localDay(b, input.date, now);
-    // Even on closed days, require a working connected calendar; never simulate success on outages.
-    const busy = await occupied(this.store, this.calendar, b, { start: day.startOf('day').toJSDate(), end: day.plus({ days: 1 }).startOf('day').toJSDate() });
-    const slots: { start: string; end: string }[] = [];
-    for (const w of windows) {
-      for (let instant = w.start.getTime(); instant < w.end.getTime(); instant += b.slotIntervalMinutes * 60000) {
-        const start = new Date(instant);
-        const local = DateTime.fromJSDate(start, { zone: b.timezone });
-        const period = local.hour < 12 ? 'morning' : local.hour < 17 ? 'afternoon' : 'evening';
-        if (input.period !== 'any' && input.period !== period) continue;
-        let slot: Interval;
-        try { slot = validateSlot(b, s, start, now); } catch { continue; }
-        if (busy.some(v => overlaps(reserved(b, slot), v))) continue;
-        slots.push({ start: local.toISO()!, end: DateTime.fromJSDate(slot.end, { zone: b.timezone }).toISO()! });
-        if (slots.length === 3) return { success: true, timezone: b.timezone, available_slots: slots, is_sample_data: b.isSampleData };
+export interface SearchWindow {
+  date?: string; date_from?: string; date_to?: string; period: 'morning'|'afternoon'|'evening'|'any';
+}
+export async function findSlots(store:Store,calendar:Calendar,b:Business,service:Service,input:SearchWindow,now:Date,
+  replacing?:{bookingRequestId:string;googleCalendarEventId:string;startTime:Date;endTime:Date}):Promise<Interval[]> {
+  if ((input.date && (input.date_from || input.date_to)) || !!input.date_from !== !!input.date_to) throw invalid('Choose a date or an inclusive range.');
+  const today=DateTime.fromJSDate(now,{zone:b.timezone}).startOf('day');
+  const from=localDay(b,input.date??input.date_from??today.toISODate()!,now);
+  const last=localDay(b,input.date??input.date_to??today.plus({days:b.bookingHorizonDays}).toISODate()!,now);
+  if (last<from) throw invalid('The end date precedes the start date.');
+  const busy=await occupied(store,calendar,b,{start:from.toJSDate(),end:last.plus({days:1}).toJSDate()},replacing?.bookingRequestId,replacing);
+  const slots:Interval[]=[];
+  const step=b.slotIntervalMinutes*60000, duration=(service.durationMinutes??0)*60000;
+  if (!duration) return slots;
+  const before=b.bufferBeforeMinutes*60000, after=b.bufferAfterMinutes*60000;
+  const earliest=now.getTime()+b.minimumNoticeMinutes*60000;
+  busy.sort((a,b)=>a.start.getTime()-b.start.getTime());
+  let nextBusy=0;
+  for(let day=from;day<=last;day=day.plus({days:1})) {
+    const windows=openingWindows(b,day.toISODate()!,now).sort((a,b)=>+a.start-+b.start);
+    for(const w of windows) {
+      const grid=(value:number)=>+w.start+Math.ceil((value-w.start.getTime())/step)*step;
+      let ms=grid(Math.max(earliest,+w.start+before));
+      while(ms+duration+after<=+w.end) {
+        while(nextBusy<busy.length && +busy[nextBusy]!.end<=ms-before) nextBusy++;
+        const conflict=busy[nextBusy];
+        if (conflict && +conflict.start<ms+duration+after) {
+          ms=grid(+conflict.end+before);
+          continue;
+        }
+        const start=new Date(ms);
+        ms+=step;
+        const local=DateTime.fromJSDate(start,{zone:b.timezone});
+        if (+start===replacing?.startTime.getTime() || local.getPossibleOffsets().length!==1) continue;
+        const period=local.hour<12?'morning':local.hour<17?'afternoon':'evening';
+        if(input.period!=='any' && input.period!==period) continue;
+        slots.push({start,end:new Date(+start+duration)});
+        if (slots.length===3) return slots;
       }
     }
-    return { success: true, timezone: b.timezone, available_slots: slots, is_sample_data: b.isSampleData };
   }
+  return slots;
 }

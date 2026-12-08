@@ -8,9 +8,3 @@ export const bookingSchema = z.object({
   booking_request_id: text(200), sms_consent: z.boolean().default(false),
 }).strict();
 export const callBookingSchema = bookingSchema.omit({ booking_request_id: true });
-export const retellBookingSchema = callBookingSchema.omit({ business_id: true });
-export const availabilitySchema = z.object({
-  business_id: text(128), service_id: text(128),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  period: z.enum(['morning', 'afternoon', 'evening', 'any']).default('any'),
-}).strict();
