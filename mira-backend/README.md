@@ -52,13 +52,13 @@ Open `/docs` for Swagger or `/openapi.json` for the shared contract. Retell tool
 
 Provision tenants through the [operator API](docs/multi-tenancy.md). Use the [private import CLI](docs/configuration-import.md) to stage, approve, publish, and roll back Excel and Word revisions. See the [API examples](docs/api.md) and [Retell setup](docs/retell-setup.md).
 
-Booking and lead tools perform real writes. Book with an exact returned slot. The backend assigns the booking request ID, and the agent supplies a stable lead request ID for a lead retry. Booking confirmations require `SMS_ENABLED=true`, the three Twilio settings, and explicit caller consent. Confirmations wait for a signed call-end event. See [notification behavior and failure handling](src/modules/notifications/README.md).
+Booking, lead, and staff follow-up tools use exact prepared-action tokens. Appointment texts require an enabled tenant capability and explicit caller consent. Updates become eligible after signed call completion or the ten-minute fallback. Reminders follow the appointment revision and the approved lead time. See [notification behavior and recovery](src/modules/notifications/README.md).
 
 ## Booking and recovery
 
 A PostgreSQL session advisory lock serializes bookings per calendar. A durable booking attempt reserves the interval before the external insert. Stable request IDs, payload fingerprints, unique constraints, and deterministic Google event IDs make retries recoverable.
 
-Signed Retell bookings use an expiring slot and a durable prepared action bound to the tenant, call and configuration revision. Exact caller confirmation authorizes one mutation. The same call can complete multiple separately confirmed requests. See [Phase 4 setup and acceptance](docs/phase-4-testing.md).
+Signed Retell bookings use an expiring slot and a durable prepared action bound to the tenant, call and configuration revision. Exact caller confirmation authorizes one mutation. The same call can complete multiple separately confirmed requests. See [Retell appointment setup](docs/retell-setup.md#shared-appointment-instructions).
 
 ```powershell
 npm run bookings:reconcile -- --business <business-id>
@@ -70,6 +70,6 @@ This command may create a missing event after rechecking availability, or save a
 
 Railway: select Node 24, install with `npm ci`, build with `npm run build`, use `npm run db:deploy` as the deployment migration command, and start with `npm start`. Set secrets as environment variables, bind the supplied `PORT`, and use `/ready` for readiness. Use the optional demo seed only in a sandbox deployment. Use a direct PostgreSQL connection or Supabase **session** pooler, never the transaction pooler for these session locks.
 
-Apply migrations before starting this version; the SMS dispatcher scans durable pending notifications on startup and every five seconds. Failed or uncertain attempts are not automatically resent. Existing `SMS_ENABLED=true` settings are supported; the default remains false.
+Apply migrations before starting this version. The SMS dispatcher processes durable work on startup and every five seconds. Set `TWILIO_WEBHOOK_ORIGIN` when enabling production SMS and wire the sender’s signed inbound webhook. See [Phase 5 staging acceptance](docs/end-to-end.md#phase-5-staging-acceptance).
 
-This phase includes manual multi-tenant provisioning and secure calendar onboarding. Dashboards, user accounts/memberships, billing, automated provisioning, agent synchronization, RAG, external queues, CRM, rescheduling/cancellation, reminders and multiple technician calendars remain future work. Two-account [live acceptance](docs/end-to-end.md) is required separately from automated checks.
+The backend supports appointment changes, customer texts, prepared leads, the operator staff queue, and marketing controls. Dashboards, owner authentication, billing, automated provisioning, and multiple calendars per tenant remain future work. Two-account [live acceptance](docs/end-to-end.md) is tracked separately from automated checks.

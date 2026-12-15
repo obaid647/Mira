@@ -27,6 +27,9 @@ Apply [tenant provisioning](multi-tenancy.md) and [publish an approved configura
 | `cancel_appointment` | `/api/retell/cancel-appointment` |
 | `get_action_status` | `/api/retell/get-action-status` |
 | `create_lead` | `/api/retell/create-lead` |
+| `request_crew_followup` | `/api/retell/request-crew-followup` |
+| `log_call_classification` | `/api/retell/log-call-classification` |
+| `record_sms_opt_out` | `/api/retell/record-sms-opt-out` |
 
 ## Startup context
 
@@ -38,9 +41,19 @@ Use **Wait for Result** on function nodes and clear prior result variables befor
 
 For general inquiries, answer from approved business information. Offer an appointment when the caller wants one. For availability without a date, omit the date fields. Ask which type the caller prefers when the backend returns choices. Collect location and area evidence as required. Speak the returned local times.
 
-After the caller chooses a slot, prepare the exact action. Ask separately about booking confirmation SMS. Read the returned confirmation question verbatim and wait for a distinct affirmative reply. Execute only the matching tool with the returned token. On a correction, refusal, or interrupted readback, withdraw the outstanding preparation. Recheck availability for changed scope, location or time and prepare again. Use a new request ID for each new decision. Independent requests in one call each require confirmation.
+After the caller chooses a slot, prepare the exact action. Ask any returned `sms_questions` separately and in order. Then read `question` verbatim and wait for a distinct affirmative reply. Execute the matching tool with the token. On a correction, refusal, or interrupted readback, withdraw the outstanding preparation. Recheck availability for changed scope, location or time and prepare again. Use a new request ID for each new decision. Independent requests in one call each require confirmation.
 
-For returning callers use the verification tools. With standard Retell voice capture, offer the approved staff contact or lead path when staff review is returned. Never request spoken or keypad verification codes. Where a private adapter authorizes lookup, list minimal options, clarify which visit the caller intends, and select that specific appointment before preparing any change. After a timeout, use the original action token with get_action_status. Announce a booking, move or cancellation only when the matching authoritative outcome is returned. [Phase 4 acceptance](phase-4-testing.md)
+For returning callers use the verification tools. With standard Retell voice capture, offer the approved staff contact or lead path when staff review is returned. Never request spoken or keypad verification codes. Where a private adapter authorizes lookup, list minimal options, clarify which visit the caller intends, and select that specific appointment before preparing any change. After a timeout, use the original action token with get_action_status. Announce a booking, move or cancellation only when the matching authoritative outcome is returned. [Booking recovery](booking-recovery.md)
+
+### Staff, solicitation, and SMS preferences
+
+Prepare leads and staff follow-up with `CREATE_LEAD` and `REQUEST_STAFF_FOLLOWUP` when the matching capability is enabled. Read the returned question and confirm the callback contact in the same readback. Use the matching execution tool. If a case is recorded, tell the caller that the request was recorded. Announce SMS delivery or staff acknowledgment only when the corresponding outcome supports it. State a callback expectation only when the current result includes an approved value. Avoid promises of refunds, compensation, warranty coverage, or liability.
+
+Classify the caller’s current intents with `log_call_classification`. An ambiguous request, supplier, or commercial customer may need clarification. Ask the returned solicitation question exactly and repeat the same arguments after the caller answers. Use a new request ID to submit a correction. For `marketing_redirect`, give only the returned email. For `marketing_decline`, politely decline. If the result includes `safety_guidance`, give that guidance first. For immediate danger, direct the caller to local emergency services without collecting lead information first or claiming that Mira dispatched help. Keep advice generic and avoid hazardous repair instructions.
+
+For transfer, classify the human assistance request and then call `get_business_information` with `fact: "human_transfer"`. Clear prior routing variables. Use the returned `destination` only in a deterministic Retell phone transfer node reached from `transfer_available`. Route unavailable or failed transfers to staff follow-up when that capability is available. Keep transfer disabled until the staging path and destination have passed the operator check.
+
+For SMS withdrawal call `record_sms_opt_out`. Ask the question exactly and repeat the request after the caller responds. Confirm the withdrawal only after `opted_out`.
 
 ### Service clarification
 

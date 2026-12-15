@@ -1,13 +1,24 @@
-# Booking SMS
+# SMS lifecycle and recovery
 
-Set `SMS_ENABLED=true` and configure `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER` (E.164). SMS defaults off. Apply migrations with `npm run db:deploy` before starting the updated backend.
+Apply migrations with `npm run db:deploy`. Set `SMS_ENABLED=true`, the Twilio account SID, auth token, shared E.164 sender, and `TWILIO_WEBHOOK_ORIGIN` to the public HTTPS origin without a trailing slash. The startup worker checks durable work every five seconds. The status webhook can still update records while outbound SMS is disabled.
 
-Only explicit `sms_consent=true` in the saved booking snapshot queues a confirmation. The notification is committed in the same transaction as the appointment; no provider request runs inside that transaction. Historical bookings are not backfilled, and bookings created while SMS is disabled are not queued.
+The appointment commit transaction writes history, records explicit consent evidence, invalidates superseded notifications, and queues eligible texts. Booking, change, and cancellation texts become eligible after a signed call-end event or ten minutes after commit. Reminders use the appointment instant minus the published lead time. Reminders already due when the appointment action commits are skipped.
 
-Retell bookings wait for a persisted, authenticated `call_ended` or `call_analyzed` event. Manual flat API bookings are eligible after saving. The process scans on startup and every five seconds, and wakes after bookings and webhook updates. Pending messages survive restarts. Missing end evidence leaves a Retell message pending indefinitely.
+Appointment updates use tenant-and-recipient consent. Each appointment has its own reminder consent, which follows the appointment when rescheduled. Voice withdrawal applies to the signed tenant and authorized recipient. Twilio STOP and provider opt-out errors block the sender-recipient pair across all tenants that share it. A verified newer START lifts the provider block and requires fresh consent for each business. Suppressed work stays suppressed. The dispatcher's final check also respects current published capabilities and destinations.
 
-`SmsNotification` has a unique appointment/event key. An atomic database claim happens before invoking the reusable `SmsSender.sendSms({to, body})` adapter. This allows future rescheduling, cancellation and reminder workflows to supply their own stable event keys and messages; those workflows are not implemented here.
+| State | Operator interpretation |
+|---|---|
+| `SCHEDULED` | Waiting for the reminder time. |
+| `PENDING` | Waiting for call completion, dispatch, or a safe retry. |
+| `CLAIMED` | A worker reserved the row. A lease can return a claim to the queue before submission begins. |
+| `ACCEPTED` | Twilio accepted submission. A delivery receipt may still arrive. |
+| `DELIVERED` | Twilio reported delivery. |
+| `FAILED` / `UNDELIVERED` | Twilio rejected submission or reported failed delivery. |
+| `SUPPRESSED` / `INVALIDATED` | Consent, sender state, policy, or the linked record prevented submission. |
+| `UNKNOWN` | The provider outcome could not be established. A later signed callback or exact SID lookup may resolve it. |
 
-States: `PENDING` awaits readiness; `CLAIMED` has reserved its single send attempt; `ACCEPTED` means Twilio returned a message SID, not that the customer received it; `FAILED` is an explicit rejection; `UNKNOWN` is an uncertain result such as a timeout. A crash or result-save failure may leave `CLAIMED` permanently. No claimed/failed/unknown message is automatically resent. This prioritizes avoiding duplicate submissions over guaranteed delivery, and may miss a message if the process crashes after claiming but before sending. Inspect these rows and Twilio records before any manual intervention.
+Review failed or uncertain rows at `GET /api/operator/notifications?business_id=<business>&state=UNKNOWN` with the operator key. Compare the returned SID, when available, with Twilio Message Logs. The dispatcher retries only confirmed rate-limit rejections, up to two times. Unknown submissions stay available for review. A withdrawal or appointment change can stop future submissions. Once submission starts, Mira cannot recall a message from Twilio.
 
-Twilio errors cannot roll back a committed appointment or fail an already persisted webhook. Logs contain notification IDs and safe status/error codes, never phone numbers, message bodies, credentials or raw provider errors. Treat the notification table as customer data. Email, delivery callbacks and manual resend tools remain deferred.
+Staff requests and notification outcomes use different records. Start at `GET /api/operator/follow-ups?business_id=<business>&status=PENDING`. Inspect a request with `GET /api/operator/follow-ups/<id>?business_id=<business>` and update it with `PATCH /api/operator/follow-ups/<id>` using `business_id` and `status`. The status advances through `ACKNOWLEDGED`, `IN_PROGRESS`, and `COMPLETED`. Cancel an open request with `CANCELLED`. A delivery receipt never advances a staff task.
+
+Logs include notification IDs and safe status codes. Use the authenticated operator routes for the minimum customer details needed to resolve a request. For the hosted procedure, see [Phase 5 staging acceptance](../../../docs/end-to-end.md#phase-5-staging-acceptance).

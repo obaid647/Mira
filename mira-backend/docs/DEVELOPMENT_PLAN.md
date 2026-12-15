@@ -207,23 +207,26 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 ## Phase 5 — Notifications, staff follow-up and marketing
 
+**Implementation status.** Phase 5 is implemented locally. The canonical Retell contract has 21 generated definitions. Signed integration tests and disposable PostgreSQL cover the two unrelated tenant fixtures, a populated upgrade through Phase 5, and provider failure cases. Hosted Railway, Twilio, and Retell acceptance remains open. [Staging verification](end-to-end.md#phase-5-staging-acceptance)
+
+**Local validation.** Node 24 passed 202 unit and HTTP tests and 49 disposable PostgreSQL tests, including migration deployment and populated upgrade checks. TypeScript, the production build, Prisma schema validation, Retell schema generation, and OpenAPI contract tests passed. The Windows test runs used Vitest’s runner config loader. No live provider tests were performed.
+
 ### 5.1 SMS lifecycle
 
-- [ ] Extend existing `src/modules/notifications/` outbox and Twilio adapter. Add confirmation for changes, cancellation notice and 24-hour reminder scheduling; persist separate explicit consent for reminders and confirmation where applicable.
-- [ ] Use stable event keys including appointment revision; suppress stale reminders after changes/cancellation and handle bookings made less than 24 hours ahead. Recheck consent and appointment state just before dispatch.
-- [ ] Implement `record_sms_opt_out` and authenticated Twilio STOP webhook. Account for the current shared platform sender: provider-level STOP may affect multiple tenants using that sender. Respect both global sender suppression and tenant consent; do not imply opt-in bypasses STOP.
-- [ ] Add provider delivery callbacks and reconciliation where appropriate. Current ACCEPTED is not delivered, and CLAIMED/UNKNOWN must not be blindly resent. Add safe handling for missing Retell call-end events and worker failures.
-- [ ] Retain the shared Twilio sender for the pilot unless client/provider requirements demand a separate sender. Per-business SMS provisioning is a later enhancement, not a reason to rebuild tenant routing.
+- [x] Queue booking, change, cancellation, and reminder notifications with appointment commits. Track separate consent for tenant-specific appointment updates and each appointment reminder.
+- [x] Schedule reminders from appointment time and invalidate old revisions. Verify consent, the appointment revision, and the current published policy before dispatch.
+- [x] Support signed voice withdrawal and Twilio STOP and START. A verified newer START lifts the block for the shared sender and requires fresh consent for each affected business.
+- [x] Track provider acceptance and delivery separately. Reconcile exact provider outcomes, retry confirmed rate-limit rejections, and use a ten-minute fallback for missing Retell call-end events.
 
 ### 5.2 Leads and staff handoff
 
-- [ ] Adapt `create_lead` to prepared actions and existing lead service. Add `request_crew_followup` with estimate link, service IDs, caller-authorized contact, scope, reason, status and staff notification outbox.
-- [ ] Send staff notifications only to approved configured destination. Provide dashboard/CLI visibility initially; no guaranteed callback time unless explicitly approved. Configure verified human transfer and disable until tested. Log complaints and warranty issues without promising refunds or admitting liability.
+- [x] Use prepared actions for `create_lead` and `request_crew_followup`. Store caller-authorized callback contact and tenant-checked references. Expose durable outcomes through `get_action_status`.
+- [x] Add the authenticated staff queue, status history, and notification review. Send to published staff destinations, support approved callback expectations, and gate transfer on the published destination and hours plus a staging attestation.
 
 ### 5.3 Marketing and safety
 
-- [ ] Implement `log_call_classification` with idempotent call classification and analytics; avoid unnecessary PII. Confirm unsolicited sales intent before redirecting to approved marketing email; no customer lead, booking or transfer for confirmed solicitors. Existing suppliers, customers and property managers buying services are not automatically marketing.
-- [ ] Prioritize genuine human requests, immediate safety concerns and complaints. Do not provide hazardous repair guidance; direct immediate danger to appropriate emergency services.
+- [x] Log tenant-scoped, multi-intent classifications with signed confirmation for solicitation and later corrections. Enforce restrictions on customer mutations and transfer, and use the approved marketing address when configured.
+- [x] Add staff handling for complaints and human assistance. Return generic immediate safety guidance and update the shared agent instructions.
 
 **Done when:** consent, STOP, rescheduled reminders, duplicate events, failed notifications, marketing classification and crew escalation are tested end-to-end. No false claims that an SMS was delivered or a staff member notified.
 

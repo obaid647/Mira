@@ -22,7 +22,7 @@ Send `POST` requests with `x-api-key` (the tenant's tools key) and `x-retell-sig
 
 | Route under `/api/retell` | Arguments and result |
 |---|---|
-| `/get-business-information` | Use empty args to start or refresh the call. After startup, request a `fact` of `hours`, `public_contact`, `marketing_email`, `timezone`, `appointment_types`, or `coverage_summary`. A fact response contains `value` and its sources. |
+| `/get-business-information` | Use empty args to start or refresh the call. Approved facts include hours, public contact, timezone, appointment types, and coverage. Request `human_transfer` just before a live handoff and `marketing_email` only for confirmed solicitation. |
 | `/get-services` | `service_query`. Returns `supported`, `partial`, `ambiguous`, `unsupported`, or `unavailable` with verified `matches`, competing `candidates`, and `unresolved` parts. Each match includes `service_id` and a nullable direct-booking duration. |
 | `/get-service-details` | `service_ids` and optional `field` of `description`, `inclusions`, `exclusions`, or `restrictions`. Returns approved fields per service. A missing field has a null value. |
 | `/search-business-knowledge` | `question` and optional `service_ids`. Returns approved answers and DOCX sources for a matching question or approved variant. Check each result for `verified`, `missing`, or `conflict`. `unavailable` means the publication has no eligible FAQs. |
@@ -31,12 +31,15 @@ Send `POST` requests with `x-api-key` (the tenant's tools key) and `x-retell-sig
 | `/get-pricing-requirements` | The verified `service_query` and complete set of `service_ids`, plus `service_area` evidence when required. Returns approved questions, field constraints, source metadata, and a short-lived context when eligible. |
 | `/calculate-estimate` | `pricing_context_id`, matching `service_ids`, `estimate_request_id`, approved field answers in `inputs`, and required service-area evidence. Returns a preliminary range when the entire project can be priced. |
 | `/check-availability` | Complete `service_ids`, optional `appointment_type_id`, date or inclusive date range, period, location and area evidence. A replacement search also takes the verified authorization and appointment ID. Returns up to three expiring slot IDs. |
-| `/prepare-action` | Use a stable `request_id` for the exact proposal. For creation, provide the slot, customer contact and optional booking SMS consent. For changes, supply a customer authorization and selected appointment ID. A move also needs a replacement slot. Read the returned question exactly. Use WITHDRAW for a superseded proposal. |
+| `/prepare-action` | Use a stable `request_id` for the proposal. For booking, provide the slot and contact. For changes, provide authorization, the appointment ID, and a replacement slot for a move. When present, ask each optional `sms_questions` question separately in order. Then ask `question` exactly. Use `WITHDRAW` for a superseded proposal. |
 | `/create-appointment`, `/reschedule-appointment`, `/cancel-appointment` | Each accepts only the matching `action_token`. Explicit caller confirmation is validated against authenticated call turns. |
 | `/start-appointment-verification`, `/verify-appointment-customer` | Supply a phone number to start. Submit only the challenge ID to finish through private code capture. Standard voice calls return staff fallback. |
 | `/lookup-appointment` | A scoped `authorization` returns up to ten upcoming records. Pass `next_cursor` as `after` for the next page. |
-| `/get-action-status` | Pass the original action token and use the recorded result. Uncertain submissions are checked against the owned calendar event. |
-| `/create-lead` | `service_requested`, `notes`, `lead_request_id`, and optional caller number, customer name, and urgency. Reuse the same ID and arguments when retrying a lead. |
+| `/get-action-status` | Pass the original token to retrieve the durable appointment, lead, or follow-up outcome. Uncertain appointment actions are reconciled against the owned calendar event. |
+| `/create-lead` | Accepts the token returned for a `CREATE_LEAD` prepared action. Report a saved lead only for `lead_recorded`. |
+| `/request-crew-followup` | Accepts the token returned for a `REQUEST_STAFF_FOLLOWUP` prepared action. `followup_recorded` includes task status, callback availability, queue status, and notification outcomes. |
+| `/log-call-classification` | Supply `request_id` and one or more `intents`. If confirmation is requested, ask the returned question and retry with the same arguments after the caller answers. Use a new request ID for a correction. |
+| `/record-sms-opt-out` | Supply `purpose` of `all`, `appointment_updates`, or `reminders`, with an authorization when needed. Ask the returned question and repeat the tool call after an explicit answer. |
 
 The signed agent, called number, and tools key must agree on the tenant. Tool arguments omit tenant identity. Use the startup tool again after `BUSINESS_CONTEXT_REQUIRED`. Unpublished configurations return `BUSINESS_CONFIGURATION_UNPUBLISHED`. Unsupported workflow actions may return `CAPABILITY_UNAVAILABLE`. Errors include a code, a caller-safe message, and a request ID.
 
@@ -44,9 +47,23 @@ Verified tool responses include `configuration_version_id`, nullable `knowledge_
 
 Service area verification uses only the supplied city, region, and postal code. If it returns `ambiguous`, use `missing_fields` to ask for details. Area tokens bind the approved coverage to the current call, publication, service scope, and location. Refresh the verification after a change. A publish or rollback expires tokens issued under the previous publication. Existing booking eligibility still applies.
 
-Booking confirmations require explicit SMS consent and are dispatched after call completion when notifications are enabled. A successful booking response confirms the appointment. The signed lifecycle webhook at `POST /api/webhooks/retell` records call events through the tenant routing check.
+Appointment updates require explicit SMS consent. Updates become eligible once the call ends or ten minutes after commit. The signed lifecycle webhook at `POST /api/webhooks/retell` records call events through the tenant routing check. Twilio delivers signed form posts to `/api/webhooks/twilio/inbound` and `/api/webhooks/twilio/status`. Provider acceptance and delivery are separate outcomes.
 
-See the [Phase 4 testing guide](phase-4-testing.md) for all appointment outcomes and confirmation examples.
+Example arguments for preparing a confirmed staff handoff
+
+```json
+{
+  "action": "REQUEST_STAFF_FOLLOWUP",
+  "request_id": "callback-1",
+  "reason": "final_quote",
+  "problem_description": "Caller requests staff review of the proposed work.",
+  "service_ids": ["VERIFIED_SERVICE_ID"]
+}
+```
+
+Use the returned question and follow-up token. A callback to the signed inbound number requires explicit confirmation. A different number or a browser call requires a private verification grant before a callback can be offered. Staff can review a case that has no authorized callback number. HTTP 409 `SOLICITATION_RESTRICTED` blocks customer mutations until the caller confirms legitimate intent.
+
+See [Retell appointment instructions](retell-setup.md#shared-appointment-instructions) and [booking recovery](booking-recovery.md) for appointment confirmation and recovery.
 
 ## Non-binding estimates
 
