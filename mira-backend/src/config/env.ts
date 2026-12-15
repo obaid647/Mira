@@ -39,12 +39,19 @@ const envSchema = configurationEnvSchema.safeExtend({
   TWILIO_ACCOUNT_SID: optionalSecret,
   TWILIO_AUTH_TOKEN: optionalSecret,
   TWILIO_PHONE_NUMBER: optionalSecret,
+  TWILIO_WEBHOOK_ORIGIN: optionalSecret.pipe(z.url().refine(value => {
+    const url = new URL(value);
+    return /^https?:$/.test(url.protocol) && url.origin === value;
+  }, 'Use an origin without a trailing slash.').optional()),
 }).superRefine((v, ctx) => {
   if (v.SMS_ENABLED) {
     for (const field of ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_PHONE_NUMBER'] as const) {
       if (!v[field]) ctx.addIssue({ code: 'custom', path: [field], message: 'Required when SMS_ENABLED=true' });
     }
     if (v.TWILIO_PHONE_NUMBER && !/^\+[1-9]\d{7,14}$/.test(v.TWILIO_PHONE_NUMBER)) ctx.addIssue({ code: 'custom', path: ['TWILIO_PHONE_NUMBER'], message: 'Use an E.164 phone number' });
+  }
+  if (v.NODE_ENV === 'production' && v.SMS_ENABLED && !v.TWILIO_WEBHOOK_ORIGIN?.startsWith('https://')) {
+    ctx.addIssue({ code: 'custom', path: ['TWILIO_WEBHOOK_ORIGIN'], message: 'Production SMS requires an HTTPS webhook origin.' });
   }
   const google = [v.GOOGLE_CLIENT_ID, v.GOOGLE_CLIENT_SECRET, v.GOOGLE_TOKEN_ENCRYPTION_KEYS, v.GOOGLE_TOKEN_ACTIVE_KEY_ID];
   if (google.some(Boolean) && !google.every(Boolean)) ctx.addIssue({ code: 'custom', path: ['GOOGLE_CLIENT_ID'], message: 'Configure Google client credentials and encryption keyring together' });

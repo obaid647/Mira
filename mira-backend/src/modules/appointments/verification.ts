@@ -21,7 +21,9 @@ export interface PrivateCapture {
 }
 export class AppointmentVerification {
   constructor(private db: PrismaClient, private now: () => Date, private secret?: string,
-    private sender?: SmsSender, private capture?: PrivateCapture) { }
+    private sender?: SmsSender, private capture?: PrivateCapture,
+    private dispatch?: (businessId: string, recipient: string, consentAt: Date,
+      send: () => ReturnType<SmsSender['sendSms']>) => Promise<boolean>) { }
   private mac(parts: string[]) { return createHmac('sha256', this.secret!).update(JSON.stringify(parts)).digest('hex'); }
   async start(businessId: string, callLogId: string, phone: string, context: CallContext): Promise<Outcome> {
     if (!this.capture || !this.sender || !this.secret) return { status: 'staff_review_required' };
@@ -57,12 +59,15 @@ export class AppointmentVerification {
       }),
     ]);
     // Return independently of provider latency. A crash before submission leaves an unusable challenge.
-    if (customer) void this.deliver(id, businessId, customer.phoneNumber, code);
+    if (customer) void this.deliver(id, businessId, customer.phoneNumber, code, now);
     return neutral;
   }
-  private async deliver(id: string, businessId: string, phone: string, code: string) {
+  private async deliver(id: string, businessId: string, phone: string, code: string, consentAt: Date) {
     try {
-      await this.sender!.sendSms({ to: phone, body: 'Your appointment verification code is ' + code + '. It expires in five minutes.' });
+      const send = () => this.sender!.sendSms({ to: phone, body: 'Your appointment verification code is ' + code + '. It expires in five minutes.' });
+      if (this.dispatch) {
+        if (!await this.dispatch(businessId, phone, consentAt, send)) return;
+      } else await send();
       await this.db.appointmentVerification.updateMany({
         where: { id, businessId, codeDigest: this.mac([id, 'sending', code]), expiresAt: { gt: this.now() } },
         data: { codeDigest: this.mac([id, code]) }
