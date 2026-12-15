@@ -12,6 +12,8 @@ enum AppointmentOperation {
   CREATE_APPOINTMENT
   RESCHEDULE_APPOINTMENT
   CANCEL_APPOINTMENT
+  CREATE_LEAD
+  REQUEST_STAFF_FOLLOWUP
 }
 enum ActionState {
   PREPARED
@@ -158,11 +160,23 @@ enum BookingState {
 
 enum SmsState {
   INVALIDATED
+  SCHEDULED
   PENDING
   CLAIMED
   ACCEPTED
+  DELIVERED
   FAILED
+  UNDELIVERED
+  SUPPRESSED
   UNKNOWN
+}
+
+enum FollowUpState {
+  PENDING
+  ACKNOWLEDGED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
 }
 
 enum LeadStatus {
@@ -211,6 +225,9 @@ model Business {
   googleConnection     GoogleCalendarConnection?
   oauthStates          GoogleOAuthState[]
   webhookReceipts      WebhookReceipt[]
+  followUps            StaffFollowUp[]
+  smsConsents          SmsConsent[]
+  transferApproval     TransferApproval?
 }
 
 model BusinessApiKey {
@@ -280,6 +297,8 @@ model Service {
   appointments      Appointment[]
   bookingAttempts   BookingAttempt[]
   profiles          ServiceProfile[]
+  leadServices      LeadService[]
+  followUpServices  FollowUpService[]
   @@unique([id, businessId])
   @@unique([businessId, externalId])
   @@index([businessId, active])
@@ -333,6 +352,8 @@ model Appointment {
   attempt               BookingAttempt @relation(fields: [bookingRequestId, businessId], references: [bookingRequestId, businessId])
   calls                 CallLog[]
   smsNotifications      SmsNotification[]
+  smsConsents           SmsConsent[]
+  followUps             StaffFollowUp[]
   @@unique([id, businessId])
   @@unique([bookingRequestId, businessId])
   @@index([businessId, startTime, endTime])
@@ -343,21 +364,80 @@ model SmsNotification {
   call CallLog? @relation(fields:[retellCallId,businessId],references:[retellCallId,businessId],onDelete:Restrict)
   appointmentRevision Int @default(1)
   id            String @id @default(uuid())
-  appointmentId String
+  appointmentId String?
+  followUpId    String?
   businessId    String
   eventKey      String
   recipient     String
   body          String
   retellCallId  String?
   state         SmsState @default(PENDING)
-  twilioSid     String?
+  twilioSid     String? @unique
+  sender        String?
+  availableAt   DateTime @default(now()) @db.Timestamptz(3)
+  fallbackAt    DateTime? @db.Timestamptz(3)
+  submissionId  String? @unique
+  dispatchStartedAt DateTime? @db.Timestamptz(3)
+  attempts      Int @default(0)
   errorCode     String?
   claimedAt     DateTime? @db.Timestamptz(3)
   completedAt   DateTime? @db.Timestamptz(3)
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
-  appointment   Appointment @relation(fields: [appointmentId, businessId], references: [id, businessId])
-  @@unique([appointmentId, eventKey])
-  @@index([state, createdAt])
+  appointment   Appointment? @relation(fields: [appointmentId, businessId], references: [id, businessId], onDelete: Restrict)
+  followUp      StaffFollowUp? @relation(fields: [followUpId, businessId], references: [id, businessId], onDelete: Restrict)
+  providerEvents SmsProviderEvent[]
+  @@unique([id, businessId])
+  @@unique([businessId, appointmentId, appointmentRevision, eventKey, recipient], map: "appointment_sms_event")
+  @@unique([businessId, followUpId, eventKey, recipient])
+  @@index([state, availableAt])
+  @@index([sender, recipient, state])
+}
+
+model SmsConsent {
+  id String @id @default(uuid())
+  businessId String
+  recipient String
+  purpose String
+  appointmentId String?
+  granted Boolean
+  source String
+  sourceKey String
+  recordedAt DateTime @default(now()) @db.Timestamptz(3)
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  appointment Appointment? @relation(fields: [appointmentId, businessId], references: [id, businessId], onDelete: Restrict)
+  @@unique([businessId, recipient, purpose, sourceKey])
+  @@index([businessId, recipient, purpose, recordedAt])
+}
+
+model SmsSenderSuppression {
+  sender String
+  recipient String
+  blocked Boolean
+  providerAt DateTime? @db.Timestamptz(3)
+  stopSid String?
+  consentAfter DateTime @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  @@id([sender, recipient])
+}
+
+model SmsInboundEvent {
+  sid String @id
+  sender String
+  keyword String
+  receivedAt DateTime @default(now()) @db.Timestamptz(3)
+}
+
+model SmsProviderEvent {
+  id String @id @default(uuid())
+  businessId String
+  notificationId String
+  messageSid String
+  providerStatus String
+  errorCode String @default("")
+  receivedAt DateTime @default(now()) @db.Timestamptz(3)
+  notification SmsNotification @relation(fields: [notificationId, businessId], references: [id, businessId], onDelete: Restrict)
+  @@unique([messageSid, providerStatus, errorCode])
+  @@index([businessId, notificationId])
 }
 
 model BookingAttempt {
@@ -417,6 +497,9 @@ model CallLog {
   customer      Customer? @relation(fields: [customerId, businessId], references: [id, businessId])
   appointment   Appointment? @relation(fields: [appointmentId, businessId], references: [id, businessId])
   pricingContexts PricingContext[]
+  leads Lead[]
+  followUps StaffFollowUp[]
+  classifications CallClassification[]
   @@unique([id, businessId])
 }
 
@@ -432,11 +515,108 @@ model Lead {
   leadRequestId    String
   fingerprint      String
   retellCallId     String?
+  callLogId        String?
+  estimateId       String?
+  serviceLocation  String?
+  assistanceReason String?
+  updatedAt        DateTime @default(now()) @updatedAt @db.Timestamptz(3)
   createdAt        DateTime @default(now()) @db.Timestamptz(3)
   business         Business @relation(fields: [businessId], references: [id])
   customer         Customer? @relation(fields: [customerId, businessId], references: [id, businessId])
+  call             CallLog? @relation(fields: [callLogId, businessId], references: [id, businessId], onDelete: Restrict)
+  estimate         Estimate? @relation(fields: [estimateId, businessId], references: [id, businessId], onDelete: Restrict)
+  followUps        StaffFollowUp[]
+  services         LeadService[]
+  @@unique([id, businessId])
   @@unique([businessId, leadRequestId])
   @@index([businessId, createdAt])
+}
+
+model LeadService {
+  businessId String
+  leadId String
+  serviceId String
+  lead Lead @relation(fields: [leadId,businessId], references: [id,businessId], onDelete: Restrict)
+  service Service @relation(fields: [serviceId,businessId], references: [id,businessId], onDelete: Restrict)
+  @@id([leadId,businessId,serviceId])
+}
+
+model StaffFollowUp {
+  id String @id @default(uuid())
+  businessId String
+  callLogId String
+  leadId String?
+  estimateId String?
+  appointmentId String?
+  callbackPhone String?
+  customerName String?
+  reason String
+  description String
+  serviceLocation String?
+  fingerprint String
+  status FollowUpState @default(PENDING)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  call CallLog @relation(fields: [callLogId,businessId], references: [id,businessId], onDelete: Restrict)
+  lead Lead? @relation(fields: [leadId,businessId], references: [id,businessId], onDelete: Restrict)
+  estimate Estimate? @relation(fields: [estimateId,businessId], references: [id,businessId], onDelete: Restrict)
+  appointment Appointment? @relation(fields: [appointmentId,businessId], references: [id,businessId], onDelete: Restrict)
+  history FollowUpHistory[]
+  notifications SmsNotification[]
+  services FollowUpService[]
+  @@unique([id,businessId])
+  @@unique([businessId,callLogId,fingerprint])
+  @@index([businessId,status,createdAt])
+}
+
+model FollowUpService {
+  businessId String
+  followUpId String
+  serviceId String
+  followUp StaffFollowUp @relation(fields: [followUpId,businessId], references: [id,businessId], onDelete: Restrict)
+  service Service @relation(fields: [serviceId,businessId], references: [id,businessId], onDelete: Restrict)
+  @@id([followUpId,businessId,serviceId])
+}
+
+model FollowUpHistory {
+  id String @id @default(uuid())
+  businessId String
+  followUpId String
+  status FollowUpState
+  actor String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  followUp StaffFollowUp @relation(fields: [followUpId,businessId], references: [id,businessId], onDelete: Restrict)
+  @@index([businessId,followUpId,createdAt])
+}
+
+model CallClassification {
+  id String @id @default(uuid())
+  businessId String
+  callLogId String
+  requestId String
+  fingerprint String
+  intents String[]
+  position Int
+  question String?
+  turnCount Int?
+  transcriptDigest String?
+  evidence String?
+  applied Boolean
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  call CallLog @relation(fields: [callLogId,businessId], references: [id,businessId], onDelete: Restrict)
+  @@unique([businessId,callLogId,requestId])
+  @@unique([businessId,callLogId,position])
+  @@index([businessId,callLogId,applied,position])
+}
+
+model TransferApproval {
+  businessId String @id
+  publicationRevision Int
+  agentId String
+  destination String
+  verifiedAt DateTime @default(now()) @db.Timestamptz(3)
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
 }
 
 model WebhookReceipt {
@@ -651,6 +831,8 @@ model Estimate {
   createdAt           DateTime @default(now()) @db.Timestamptz(3)
   context             PricingContext @relation(fields: [contextId, businessId, versionId, callLogId, publicationRevision], references: [id, businessId, versionId, callLogId, publicationRevision], onDelete: Restrict, map: "Estimate_context_binding_fkey")
   lines               EstimateLine[]
+  leads               Lead[]
+  followUps           StaffFollowUp[]
   @@unique([id, businessId])
   @@unique([id, businessId, versionId, contextId], map: "Estimate_line_binding_key")
   @@unique([businessId, callLogId, requestId])
