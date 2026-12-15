@@ -6,7 +6,7 @@ import { publicationMetadata, requirePublication } from '../configuration/config
 import { areaCheckAvailable } from '../service-area/coverage.js';
 import { estimatesAvailable } from '../pricing/pricing.policy.js';
 
-export const businessFacts = ['hours', 'public_contact', 'marketing_email', 'timezone', 'appointment_types', 'coverage_summary'] as const;
+export const businessFacts = ['hours', 'public_contact', 'marketing_email', 'timezone', 'appointment_types', 'coverage_summary', 'human_transfer'] as const;
 export type BusinessFact = typeof businessFacts[number];
 
 function contact(b: Business) {
@@ -18,7 +18,8 @@ export async function requireBusiness(store: Store, id: string): Promise<Busines
   if (!businessConfigSchema.safeParse(business).success) throw new AppError('BUSINESS_CONFIGURATION_ERROR', 'The business configuration needs attention.', 503);
   return business;
 }
-export async function businessInformation(store: Store, b: Business, now: () => Date, areaSecret?: string, pricingInstalled = false) {
+export async function businessInformation(store: Store, b: Business, now: () => Date, areaSecret?: string, pricingInstalled = false,
+  smsEnabled = false, testedTransfer = false) {
   const publication = requirePublication(b);
   const localTime = DateTime.fromJSDate(now(), { zone: b.timezone });
   const areaAvailable = areaCheckAvailable(b, areaSecret);
@@ -31,19 +32,23 @@ export async function businessInformation(store: Store, b: Business, now: () => 
     && (!t.calendar_ref || t.calendar_ref===b.calendarId) && (t.purpose!=='direct'||publication.directBooking)
     && services.some(s=>s.active && s.profile?.appointmentTypeIds?.includes(t.appointment_type_id)));
   const publicContact = contact(b);
-  return { ...publicationMetadata(b), name: b.name, ...publicContact, marketing_email: publication.marketingEmail ?? null,
+  const communications = publication.communications;
+  return { ...publicationMetadata(b), name: b.name, ...publicContact, marketing_email: null,
+    staff_term: communications?.staffFollowUp ? communications.staffTerm ?? 'staff' : null,
     timezone: b.timezone, operating_hours: b.operatingHours, service_area: b.serviceArea,
     capabilities: {
       appointment_booking: bookableTypes.length>0,
       direct_booking: bookableTypes.some(t=>t.purpose==='direct'),
       lead_capture: publication.leadCapture,
       estimates: pricingInstalled && estimatesAvailable(b, services, localTime.toISODate()!, areaAvailable),
-      knowledge_search: knowledgeSearch, customer_verification: false, transfer: false, reminders: false,
+      knowledge_search: knowledgeSearch, customer_verification: false, transfer: testedTransfer,
+      sms_updates: smsEnabled && communications?.smsUpdates === true, reminders: smsEnabled && communications?.reminders === true,
+      staff_followup: communications?.staffFollowUp === true, marketing_redirection: communications?.marketingRedirection === true,
       service_area_check: areaAvailable,
     },
     current_local_time: localTime.toISO(),
     sources: [{ sheet: 'Business Info', key: 'business_name' }, { sheet: 'Business Info', key: 'timezone' },
-      ...contactSources(publicContact), ...businessInfoKeys(publication.marketingEmail ? ['marketing_email'] : []),
+      ...contactSources(publicContact),
       ...sheetSource('Business Hours', Object.keys(b.operatingHours).length), ...sheetSource('Service Areas', b.serviceArea.length)] };
 }
 
@@ -55,14 +60,15 @@ function contactSources(values: ReturnType<typeof contact>) {
     ...(values.email ? ['public_email'] : [])]);
 }
 
-export function businessFact(b: Business, fact: BusinessFact) {
+export function businessFact(b: Business, fact: Exclude<BusinessFact, 'human_transfer'>, confirmedSolicitor = false) {
   const publication = requirePublication(b);
   const publicContact = contact(b);
+  const marketingEmail = confirmedSolicitor && publication.communications?.marketingRedirection ? publication.marketingEmail : undefined;
   const facts = {
     hours: { value: Object.keys(b.operatingHours).length ? b.operatingHours : null,
       sources: sheetSource('Business Hours', Object.keys(b.operatingHours).length) },
     public_contact: { value: Object.values(publicContact).some(Boolean) ? publicContact : null, sources: contactSources(publicContact) },
-    marketing_email: { value: publication.marketingEmail ?? null, sources: businessInfoKeys(publication.marketingEmail ? ['marketing_email'] : []) },
+    marketing_email: { value: marketingEmail ?? null, sources: businessInfoKeys(marketingEmail ? ['marketing_email'] : []) },
     timezone: { value: b.timezone, sources: businessInfoKeys(['timezone']) },
     appointment_types: { value: publication.appointmentTypes.length ? publication.appointmentTypes.map(type => ({
       appointment_type_id: type.appointment_type_id, name: type.name, purpose: type.purpose, location: type.location,

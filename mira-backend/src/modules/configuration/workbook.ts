@@ -104,6 +104,11 @@ const info = z.object({
   currency: z.string().refine(value => currencies.has(value), 'Use a supported ISO 4217 currency.'),
   estimates_enabled: flag, direct_booking_enabled: flag, lead_capture_enabled: flag, service_area_check_enabled: flag,
   verification_required: flag, transfer_enabled: flag, reminders_enabled: flag,
+  sms_updates_enabled: flag, staff_followup_enabled: flag, marketing_redirection_enabled: flag,
+  reminder_lead_minutes: whole(1, 525600).optional(),
+  staff_sms_destinations: z.string().transform(value => value.split(';').map(item => item.trim()))
+    .pipe(z.array(phone).max(10)).transform(values => [...new Set(values)]).optional(),
+  staff_term: text(60).optional(), callback_within_minutes: whole(1, 10080).optional(),
   transfer_phone: phone.optional(),
   booking_search_horizon_days: whole(1, 365).optional().transform(v => v ?? 30),
   booking_notice_minutes: whole(0, 525600).optional().transform(v => v ?? 120),
@@ -401,6 +406,7 @@ export function validateWorkbook(input: ReturnType<typeof readWorkbook>) {
     }
   }
   if (business?.transfer_enabled && !business.transfer_phone) issue('Business Info', undefined, 'Transfer requires an approved phone number.');
+  if (business?.transfer_enabled && !Object.values(operatingHours).some(windows => windows.length)) issue('Business Hours', undefined, 'Transfer requires approved operating hours.');
   if (business?.service_area_check_enabled && !areas.some(row => row.supported)) issue('Service Areas', undefined, 'Area checks require at least one supported area.');
   if (business?.direct_booking_enabled && !appointmentTypes.some(row => row.purpose === 'direct' && row.ai_bookable && scheduled.has(row.appointment_type_id))) {
     issue('Appointments', undefined, 'Direct booking requires a bookable direct type assigned to an offered service.');

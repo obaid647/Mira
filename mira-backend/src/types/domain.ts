@@ -16,6 +16,11 @@ export type PublishedAppointmentType = {
 export interface Publication {
   versionId: string; revision: number; knowledgeVersion?: string; fixture: boolean;
   publicEmail?: string; marketingEmail?: string; leadCapture: boolean; directBooking: boolean;
+  communications?: {
+    smsUpdates: boolean; reminders: boolean; reminderLeadMinutes: number;
+    staffFollowUp: boolean; staffDestinations: string[]; staffTerm?: string; callbackWithinMinutes?: number;
+    transfer: boolean; transferPhone?: string; marketingRedirection: boolean;
+  };
   verificationRequired?: boolean; serviceAreaCheck: boolean; areas: ServiceAreaRule[]; appointmentTypes: PublishedAppointmentType[];
   pricing?: PublishedPricing;
 }
@@ -35,7 +40,7 @@ export interface Service {
   profile?: { appointmentTypeIds?: string[]; externalId: string; sourceRow: number; inclusions?: string; exclusions?: string; restrictions?: string;
     estimatesEnabled?: boolean; manualQuoteRequired?: boolean };
 }
-export interface CallContext { turns?: {role: 'agent' | 'user'; content: string}[]; callId: string; agentId: string; callerNumber?: string; configurationVersionId?: string; publicationRevision?: number }
+export interface CallContext { turns?: {role: 'agent' | 'user'; content: string}[]; callId: string; agentId: string; callerNumber?: string; inboundPhone?: boolean; configurationVersionId?: string; publicationRevision?: number }
 export interface KnowledgeEntry {
   questionId: string; question: string; questionAliases: string[]; answer: string; section: string; paragraph: number; serviceId: string | null;
 }
@@ -47,13 +52,9 @@ export interface KnowledgeGapRecord {
 export interface BookingInput {
   business_id: string; service_id: string; customer_name: string; customer_phone: string;
   service_address: string; appointment_start: string; problem_description: string;
-  booking_request_id: string; sms_consent: boolean; calendar_location?: string;
+  booking_request_id: string; calendar_location?: string;
 }
 export type CallBookingInput = Omit<BookingInput, 'booking_request_id'>;
-export interface LeadInput {
-  business_id: string; service_requested: string; notes: string; lead_request_id: string;
-  caller_number?: string; customer_name?: string; urgency: 'unknown' | 'routine' | 'urgent';
-}
 export interface Interval { start: Date; end: Date }
 export interface Attempt {
   bookingRequestId: string; businessId: string; customerId: string; serviceId: string;
@@ -90,10 +91,9 @@ export interface Store {
   appointment(id: string, businessId: string): Promise<Appointment | null>;
   prepare(attempt: Omit<Attempt, 'customerId' | 'state' | 'failureCode'>, context?: CallContext): Promise<Attempt>;
   markAttempt(id: string, businessId: string, state: Attempt['state'], failureCode?: string): Promise<void>;
-  confirm(attempt: Attempt, queueSms?: boolean, providerETag?: string): Promise<Appointment>;
+  confirm(attempt: Attempt, providerETag?: string, now?: Date): Promise<Appointment>;
   reservations(businessId: string, calendarId: string, range: Interval, excludeRequestId?: string): Promise<Interval[]>;
   unresolved(businessId: string): Promise<Attempt[]>;
-  createLead(input: LeadInput, fingerprint: string, context?: CallContext, allowNew?: boolean): Promise<{ id: string }>;
   recordWebhook(update: WebhookUpdate): Promise<void>;
 }
 export interface BookingLock {
