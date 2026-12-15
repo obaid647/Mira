@@ -5,9 +5,14 @@ import { frozenPayload } from './workflow.schema.js';
 import { bookingSchema } from './appointment.schema.js';
 import { upsertCustomer } from '../customers/customer.repository.js';
 import { ensureCall } from '../calls/call.repository.js';
-import { bookingSms } from '../notifications/booking-sms.js';
+import { queueAppointmentSms } from '../notifications/appointment-notifications.js';
 type Row = Awaited<ReturnType<PrismaClient['bookingAttempt']['findUnique']>>;
-function decode(row: Row): Attempt | null { return row ? { ...row, snapshot: bookingSchema.extend({service_address: bookingSchema.shape.service_address.or(z.literal('')), calendar_location: z.string().max(1024).optional()}).parse(row.snapshot) } : null; }
+const storedBooking = z.object({
+  ...bookingSchema.shape,
+  service_address: bookingSchema.shape.service_address.or(z.literal('')),
+  calendar_location: z.string().max(1024).optional(),
+});
+function decode(row: Row): Attempt | null { return row ? { ...row, snapshot: storedBooking.parse(row.snapshot) } : null; }
 export class AppointmentRepository {
   constructor(private db: PrismaClient) {}
   async attempt(bookingRequestId: string, businessId: string) { return decode(await this.db.bookingAttempt.findUnique({ where: { businessId_bookingRequestId: { businessId, bookingRequestId } } })); }
@@ -26,7 +31,7 @@ export class AppointmentRepository {
   async mark(bookingRequestId: string, businessId: string, state: Attempt['state'], failureCode?: string) {
     await this.db.bookingAttempt.update({ where: { businessId_bookingRequestId: { businessId, bookingRequestId } }, data: { state, failureCode: failureCode ?? null } });
   }
-  async confirm(a: Attempt, queueSms = false, providerETag?: string) {
+  async confirm(a: Attempt, providerETag?: string, now = new Date()) {
     return this.db.$transaction(async tx => {
       const existing = await tx.appointment.findUnique({ where: { bookingRequestId_businessId: { bookingRequestId: a.bookingRequestId, businessId: a.businessId } } });
       if (existing) return existing;
@@ -45,18 +50,12 @@ export class AppointmentRepository {
         const outcome = {status:'confirmed',appointment_id:appointment.id,revision:1};
         await tx.appointmentAction.update({where:{id:action.id},data:{state:'COMPLETED',appointmentId:appointment.id,outcome}});
         await tx.appointmentChange.create({data:{businessId:a.businessId,appointmentId:appointment.id,actionId:action.id,revision:1,
-          after:{status:appointment.status,start:a.startTime.toISOString(),end:a.endTime.toISOString()},providerOutcome:'confirmed'}});
+          after:{status:appointment.status,start:a.startTime.toISOString(),end:a.endTime.toISOString()},providerOutcome:'confirmed',
+          notificationIntent:'appointment_booked'}});
+        await queueAppointmentSms(tx, appointment, 'booking-confirmation', a.retellCallId, action.id, now, payload.smsGranted, action.createdAt);
       }
       await tx.bookingAttempt.update({ where: { businessId_bookingRequestId: { bookingRequestId: a.bookingRequestId, businessId: a.businessId } }, data: { state: 'CONFIRMED', failureCode: null } });
       if (a.retellCallId) await tx.callLog.updateMany({ where: { businessId: a.businessId, retellCallId: a.retellCallId }, data: { customerId: a.customerId, appointmentId: appointment.id } });
-      if (queueSms && a.snapshot.sms_consent === true) {
-        const business = await tx.business.findUniqueOrThrow({ where: { id: a.businessId } });
-        const service = await tx.service.findUniqueOrThrow({ where: { id_businessId: { id: a.serviceId, businessId: a.businessId } } });
-        await tx.smsNotification.create({ data: {
-          appointmentId: appointment.id, businessId: a.businessId, eventKey: 'booking-confirmation',
-          recipient: a.snapshot.customer_phone, body: bookingSms(business, payload?.typeName ?? service.name, appointment.startTime), retellCallId: a.retellCallId,
-        } });
-      }
       return appointment;
     });
   }

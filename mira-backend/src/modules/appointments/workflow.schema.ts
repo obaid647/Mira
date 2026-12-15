@@ -7,6 +7,9 @@ const id = z.uuid();
 const text = (max: number) => z.string().trim().min(1).max(max);
 export const actionKinds = ['CREATE_APPOINTMENT', 'RESCHEDULE_APPOINTMENT', 'CANCEL_APPOINTMENT'] as const;
 export type ActionKind = typeof actionKinds[number];
+export const staffActionKinds = ['CREATE_LEAD', 'REQUEST_STAFF_FOLLOWUP'] as const;
+export const staffReasons = ['final_quote', 'estimate_review', 'unsupported_pricing', 'complex_request',
+  'missing_information', 'appointment_assistance', 'manual_appointment_verification', 'complaint', 'warranty', 'human_requested'] as const;
 export const appointmentTools = {
   check_availability: z.strictObject({
     service_ids: serviceIds,
@@ -24,7 +27,7 @@ export const appointmentTools = {
   verify_appointment_customer: z.strictObject({ challenge_id: id }),
   lookup_appointment: z.strictObject({ authorization: id, after: id.optional() }),
   prepare_action: z.strictObject({
-    action: z.enum([...actionKinds, 'WITHDRAW']),
+    action: z.enum([...actionKinds, ...staffActionKinds, 'WITHDRAW']),
     request_id: text(128),
     slot_id: id.optional(),
     appointment_id: id.optional(),
@@ -33,8 +36,12 @@ export const appointmentTools = {
     customer_name: text(120).optional(),
     customer_phone: phoneSchema.optional(),
     problem_description: text(2000).optional(),
-    sms_consent: z.boolean().optional(),
     estimate_id: id.optional(),
+    lead_id: id.optional(),
+    service_ids: serviceIds.optional(),
+    service_location: text(500).optional(),
+    reason: z.enum(staffReasons).optional(),
+    urgency: z.enum(['unknown', 'routine', 'urgent']).optional(),
   }),
   create_appointment: z.strictObject({ action_token: id }),
   reschedule_appointment: z.strictObject({ action_token: id }),
@@ -43,14 +50,15 @@ export const appointmentTools = {
 };
 export type SearchInput = z.output<typeof appointmentTools.check_availability>;
 export type PrepareInput = z.output<typeof appointmentTools.prepare_action>;
-export const frozenPayload = z.strictObject({
+export const frozenPayload = z.object({
   typeId: text(80),
   typeName: text(200),
   services: z.array(z.strictObject({ id: text(128), name: text(200) })).min(1),
   customer_name: text(120).optional(),
   customer_phone: phoneSchema.optional(),
   problem_description: text(2000).optional(),
-  sms_consent: z.boolean().default(false),
+  smsQuestions: z.array(z.strictObject({ purpose: z.enum(['appointment_updates', 'reminders']), question: z.string() })).default([]),
+  smsGranted: z.array(z.enum(['appointment_updates', 'reminders'])).default([]),
   estimate_id: id.optional(),
   calendarLocation: z.string().max(1024).optional(),
   calendarId: text(1024),
@@ -70,10 +78,19 @@ export const outcome = z.discriminatedUnion('status', [
     timezone: z.string(),
     available_slots: z.array(z.strictObject({ start: dateTime, end: dateTime, slot_id: id })).max(3)
   }),
-  z.strictObject({ status: z.literal('confirmation_required'), action_token: id, question: z.string(), expires_at: dateTime }),
+  z.strictObject({ status: z.literal('confirmation_required'), action_token: id, question: z.string(), expires_at: dateTime,
+    sms_questions: z.array(z.object({ purpose: z.enum(['appointment_updates', 'reminders']), question: z.string() })).optional() }),
   z.strictObject({ status: z.enum(['confirmed', 'rescheduled', 'cancelled']), appointment_id: id, revision: z.number().int().positive() }),
   z.strictObject({ status: z.literal('verification_started'), challenge_id: id }),
   z.strictObject({ status: z.literal('verified'), authorization: id, expires_at: dateTime }),
+  z.strictObject({ status: z.literal('lead_recorded'), lead_id: id }),
+  z.strictObject({ status: z.literal('followup_recorded'), followup_id: id,
+    followup_status: z.enum(['pending', 'acknowledged', 'in_progress', 'completed', 'cancelled']),
+    callback_available: z.boolean(), callback_within_minutes: z.number().optional(),
+    notification_status: z.enum(['queued', 'queue_only', 'tracked']),
+    notification_outcomes: z.array(z.object({ id, state: z.enum([
+      'SCHEDULED', 'PENDING', 'CLAIMED', 'ACCEPTED', 'DELIVERED', 'FAILED', 'UNDELIVERED', 'SUPPRESSED', 'INVALIDATED', 'UNKNOWN',
+    ]) })) }),
   z.strictObject({
     status: z.literal('appointments'),
     appointments: z.array(z.strictObject({

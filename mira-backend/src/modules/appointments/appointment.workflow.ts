@@ -10,7 +10,8 @@ import { pricingAreaFingerprint } from '../pricing/pricing.service.js';
 import { verifiedAreaExpiry } from '../service-area/service-area.service.js';
 import { findSlots, occupied, reserved, overlaps, validateSlot } from './availability.service.js';
 import { bookingLocationMatches, AppointmentService } from './appointment.service.js';
-import { confirmed, digest } from './verification.js';
+import { digest } from './verification.js';
+import { confirmedWithSms, customerSmsAllowed, queueAppointmentSms, queuedSms, reminderPurpose, updatePurpose, type ConsentQuestion } from '../notifications/appointment-notifications.js';
 import { frozenPayload, outcome, slotScope, type ActionKind, type Outcome, type PrepareInput, type SearchInput } from './workflow.schema.js';
 
 const json = (v: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(v));
@@ -39,7 +40,7 @@ const sameIds = (a: string[], b: string[]) => digest([...a].sort()) === digest([
 export class AppointmentWorkflow {
   constructor(private db: PrismaClient, private store: Store, private calendar: Calendar, private bookings: AppointmentService,
     private business: Business, private context: CallContext, private callLogId: string, private now: () => Date,
-    private assertHeld: () => void, private areaSecret?: string, private smsEnabled = false) { }
+    private assertHeld: () => void, private areaSecret?: string, private smsSender?: string) { }
   private binding() {
     const p = requirePublication(this.business);
     return { businessId: this.business.id, callLogId: this.callLogId, versionId: p.versionId, publicationRevision: p.revision };
@@ -210,8 +211,12 @@ export class AppointmentWorkflow {
   private view(a: AppointmentAction): Outcome {
     if (a.outcome) return outcome.parse(a.outcome);
     if (a.state === 'PREPARED' && a.publicationRevision !== this.business.publication?.revision) return { status: 'stale_action' };
-    if (a.state === 'PREPARED') return a.expiresAt <= this.now() ? { status: 'action_expired' } :
-      { status: 'confirmation_required', action_token: a.id, question: a.question, expires_at: a.expiresAt.toISOString() };
+    if (a.state === 'PREPARED') {
+      if (a.expiresAt <= this.now()) return { status: 'action_expired' };
+      const questions = frozenPayload.parse(a.payload).smsQuestions;
+      return { status: 'confirmation_required', action_token: a.id, question: a.question, expires_at: a.expiresAt.toISOString(),
+        ...(questions.length ? { sms_questions: questions } : {}) };
+    }
     if (a.state === 'WITHDRAWN') return { status: 'withdrawn' };
     if (a.state === 'REVIEW') return { status: 'staff_review_required' };
     return { status: a.state === 'UNCERTAIN' ? 'uncertain_outcome' : 'operation_pending' };
@@ -225,6 +230,8 @@ export class AppointmentWorkflow {
       if (!current) deny('stale_action');
       return this.view(current);
     }
+    if (input.action === 'CREATE_LEAD' || input.action === 'REQUEST_STAFF_FOLLOWUP'
+      || input.lead_id || input.service_ids || input.service_location || input.reason || input.urgency) throw invalid();
     const binding = this.binding(), fingerprint = digest(input);
     const prior = await this.db.appointmentAction.findFirst({ where: { businessId: this.business.id, callLogId: this.callLogId, requestId: input.request_id } });
     if (prior) {
@@ -241,7 +248,7 @@ export class AppointmentWorkflow {
     const grant = change || this.business.publication?.verificationRequired || input.authorization ? await this.grant(input.authorization, undefined, grantScope(input.action)) : null;
     const a = change ? await this.target(input.appointment_id, grant!.customerId) : undefined;
     const changeType = a ? this.changePolicy(a, input.action) : undefined;
-    if (change && (input.customer_name || input.customer_phone || input.problem_description || input.estimate_id || input.sms_consent !== undefined)) throw invalid();
+    if (change && (input.customer_name || input.customer_phone || input.problem_description || input.estimate_id)) throw invalid();
     if (!change && input.appointment_id || input.action === 'CANCEL_APPOINTMENT' && input.slot_id || input.action_token) throw invalid();
     const s = input.action !== 'CANCEL_APPOINTMENT' ? await this.slot(input.slot_id, a) : undefined;
     const t = s?.t ?? changeType!;
@@ -254,6 +261,24 @@ export class AppointmentWorkflow {
     const services = s ? s.services.map(x => ({ id: x.id, name: x.name })) : a!.items.map(x => ({ id: x.serviceId, name: x.name }));
     const location = t.location === 'at_business' ? this.business.address
       : t.location === 'on_site' ? s?.scope.address ?? a?.serviceAddress ?? '' : '';
+    const recipient = change && a ? (await this.db.customer.findUnique({
+      where: { id_businessId: { id: a.customerId, businessId: this.business.id } }, select: { phoneNumber: true },
+    }))?.phoneNumber : input.customer_phone;
+    const settings = this.business.publication?.communications;
+    const smsQuestions: ConsentQuestion[] = [];
+    if (this.smsSender && recipient && (grant || (this.context.inboundPhone && recipient === this.context.callerNumber))) {
+      const suppression = await this.db.smsSenderSuppression.findUnique({ where: { sender_recipient: { sender: this.smsSender, recipient } } });
+      if (!suppression?.blocked && settings?.smsUpdates
+        && !await customerSmsAllowed(this.db, this.business.id, recipient, updatePurpose, suppression?.consentAfter)) {
+        smsQuestions.push({ purpose: 'appointment_updates',
+          question: `May ${this.business.name} text appointment updates to the number ending in ${recipient.slice(-4)}?` });
+      }
+      if (!suppression?.blocked && settings?.reminders && s && +s.row.startTime > +this.now() + settings.reminderLeadMinutes * 60_000
+        && (!a || !await customerSmsAllowed(this.db, this.business.id, recipient, reminderPurpose(a.id), suppression?.consentAfter))) {
+        smsQuestions.push({ purpose: 'reminders',
+          question: `May ${this.business.name} send one text reminder for this appointment to the number ending in ${recipient.slice(-4)}?` });
+      }
+    }
     const payload = frozenPayload.parse({
       calendarLocation: change ? undefined : location,
       typeId: t.appointment_type_id,
@@ -262,7 +287,7 @@ export class AppointmentWorkflow {
       customer_name: input.customer_name,
       customer_phone: input.customer_phone,
       problem_description: input.problem_description,
-      sms_consent: input.sms_consent,
+      smsQuestions,
       estimate_id: input.estimate_id,
       calendarId: this.business.calendarId,
       googleSubject: this.business.googleSubject ?? null
@@ -274,7 +299,7 @@ export class AppointmentWorkflow {
     const area = geography ? [geography.city,geography.region,geography.postal_code,geography.country].filter(Boolean).join(' ') : '';
     const detail = [t.name, 'for ' + services.map(x => x.name).join(' and '), times, location ? 'at ' + location : t.location.replace('_', ' '),
     input.customer_name ? 'for ' + input.customer_name : '', input.customer_phone ? 'contact number ' + input.customer_phone : '',
-    area, s ? t.duration_minutes + ' minutes' : '', input.problem_description ?? '', payload.sms_consent ? 'with a booking confirmation text' : '',
+    area, s ? t.duration_minutes + ' minutes' : '', input.problem_description ?? '',
     t.fee_policy ?? ''].filter(Boolean).join(', ');
     const question = 'Would you like me to ' + action + ' ' + detail + '?';
     const turns = this.context.turns;
@@ -295,6 +320,7 @@ export class AppointmentWorkflow {
         question,
         turnCount: turns.length,
         transcriptDigest: digest(turns),
+        createdAt: this.now(),
         expiresAt
       }
     });
@@ -341,9 +367,12 @@ export class AppointmentWorkflow {
       });
       if (changed.count !== 1) deny('stale_action');
       await tx.smsNotification.updateMany({
-        where: { businessId: this.business.id, appointmentId: a.id, appointmentRevision: a.revision, state: 'PENDING' },
+        where: { businessId: this.business.id, appointmentId: a.id, appointmentRevision: a.revision, state: { in: [...queuedSms] }, dispatchStartedAt: null },
         data: { state: 'INVALIDATED' }
       });
+      const payload = frozenPayload.parse(action.payload);
+      await queueAppointmentSms(tx, { ...a, ...updated, revision }, move ? 'appointment-rescheduled' : 'appointment-cancelled',
+        this.context.callId, action.id, this.now(), payload.smsGranted, action.createdAt);
       await tx.appointmentChange.create({
         data: {
           businessId: this.business.id,
@@ -369,7 +398,8 @@ export class AppointmentWorkflow {
     if (p.calendarId !== this.business.calendarId || p.googleSubject !== (this.business.googleSubject ?? null)) deny('staff_review_required');
     const turns = this.context.turns;
     if (!turns) deny('staff_review_required', 'confirmation_evidence_unavailable');
-    if (!confirmed(turns, a.question, a.turnCount, a.transcriptDigest)) {
+    const smsGranted = confirmedWithSms(turns, a.question, a.turnCount, a.transcriptDigest, p.smsQuestions);
+    if (!smsGranted) {
       if (turns.length > a.turnCount + 1) {
         await this.db.appointmentAction.updateMany({ where: { id, state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
         return { status: 'withdrawn' };
@@ -404,13 +434,14 @@ export class AppointmentWorkflow {
       data: {
         state: 'EXECUTING',
         evidence: digest([a.fingerprint, turns]),
+        payload: json({ ...p, smsGranted }),
         providerETag: original?.etag,
         reservedStart: padded?.start,
         reservedEnd: padded?.end
       }
     });
     if (!claimed.count) return { status: 'stale_action' };
-    const executing = { ...a, reservedStart: padded?.start ?? null, reservedEnd: padded?.end ?? null };
+    const executing = { ...a, payload: { ...p, smsGranted }, reservedStart: padded?.start ?? null, reservedEnd: padded?.end ?? null };
     try {
       this.assertHeld();
       if (!target && s) {
@@ -424,7 +455,6 @@ export class AppointmentWorkflow {
           calendar_location: p.calendarLocation,
           problem_description: p.problem_description ?? p.typeName,
           appointment_start: s.row.startTime.toISOString(),
-          sms_consent: p.sms_consent
         },
           this.business, this.context, this.assertHeld, s.selected);
         const saved = await this.db.appointmentAction.findUniqueOrThrow({ where: { id } });
@@ -469,7 +499,7 @@ export class AppointmentWorkflow {
           || !bookingLocationMatches(found, attempt))
           return this.finish(a, { status: 'staff_review_required' }, 'REVIEW');
         this.assertHeld();
-        await this.store.confirm(attempt, this.smsEnabled, found.etag);
+        await this.store.confirm(attempt, found.etag, this.now());
         return this.view(await this.db.appointmentAction.findUniqueOrThrow({ where: { id } }));
       }
       const target = await this.db.appointment.findFirst({ where: { id: a.appointmentId!, businessId: this.business.id }, include: { items: true, attempt: true, service: true } });

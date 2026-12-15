@@ -141,7 +141,7 @@ export class AppointmentService {
       assertHeld();
       if (found) {
         this.verifyEvent(found, a);
-        try { return await this.store.confirm(a, this.notifications?.enabled, found.etag); } catch { throw recoveryError(); }
+        try { return await this.store.confirm(a, found.etag, this.now()); } catch { throw recoveryError(); }
       }
     }
     // A changed business/service configuration must not change an existing recovery snapshot.
@@ -173,7 +173,7 @@ export class AppointmentService {
     }
     assertHeld();
     this.verifyEvent(event, a);
-    try { return await this.store.confirm(a, this.notifications?.enabled, event.etag); } catch { throw recoveryError(); }
+    try { return await this.store.confirm(a, event.etag, this.now()); } catch { throw recoveryError(); }
   }
   async reconcile(a: Attempt) {
     await this.lock.withBusinessLock(a.businessId, async (_assertHeld, calendarLock) => {
@@ -187,7 +187,7 @@ export class AppointmentService {
         if (current.state === 'INSERTING') {
           const found = await this.calendar.get(b, current.eventId);
           assertHeld();
-          if (found) { this.verifyEvent(found, current); await this.store.confirm(current, this.notifications?.enabled); return; }
+          if (found) { this.verifyEvent(found, current); await this.store.confirm(current, found.etag, this.now()); return; }
         }
         const service = await requireService(this.store, b.id, current.serviceId);
         await this.execute({ ...b, ...service.bookingPolicy }, service, current, assertHeld);

@@ -5,6 +5,6 @@ export const bookingSchema = z.object({
   business_id: text(128), service_id: text(128), customer_name: text(120),
   customer_phone: phoneSchema, service_address: text(500),
   appointment_start: z.iso.datetime({ offset: true }), problem_description: text(2000),
-  booking_request_id: text(200), sms_consent: z.boolean().default(false),
+  booking_request_id: text(200),
 }).strict();
 export const callBookingSchema = bookingSchema.omit({ booking_request_id: true });
