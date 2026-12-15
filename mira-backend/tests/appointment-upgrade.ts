@@ -34,6 +34,18 @@ export async function verifyAppointmentUpgrade(pool: Pool, source: string, tenan
     expect((await client.query('SELECT a.status,a.revision,a."typeId", a."reservedStart"=b."reservedStart" AS reserved FROM "Appointment" a JOIN "BookingAttempt" b USING ("businessId","bookingRequestId") WHERE a.id=$1', [appointmentId])).rows)
       .toEqual([{ status: 'CONFIRMED', revision: 1, typeId: null, reserved: true }]);
     expect((await client.query('SELECT * FROM "AppointmentServiceItem" WHERE "appointmentId"=$1', [appointmentId])).rowCount).toBe(1);
+    await client.query(`INSERT INTO "SmsNotification"(id,"appointmentId","businessId","eventKey",recipient,body,state,"twilioSid")
+      SELECT id || ':accepted',id,"businessId",'booking-confirmation','+15195550123','fixture','ACCEPTED'::"SmsState",'SM-old'
+        FROM "Appointment" WHERE id=$1
+      UNION ALL
+      SELECT id || ':pending',id,"businessId",'appointment-reminder','+15195550123','fixture','PENDING'::"SmsState",NULL
+        FROM "Appointment" WHERE id=$1`, [appointmentId]);
+    await client.query(await sql('202612140001_phase5_communications'));
+    expect((await client.query('SELECT state,"twilioSid" FROM "SmsNotification" ORDER BY id')).rows).toEqual([
+      { state: 'ACCEPTED', twilioSid: 'SM-old' }, { state: 'INVALIDATED', twilioSid: null },
+    ]);
+    expect((await client.query('SELECT to_jsonb(e) AS v FROM "Estimate" e WHERE id=$1', [estimateId])).rows).toEqual(before);
+    expect((await client.query('SELECT relrowsecurity FROM pg_class WHERE oid=\'"SmsConsent"\'::regclass')).rows).toEqual([{ relrowsecurity: true }]);
   } finally {
     try {
       await client.query('ROLLBACK');

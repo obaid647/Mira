@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
+import request from 'supertest';
+import twilio from 'twilio';
 import type { createDatabase } from '../src/config/database.js';
 import { createStore } from '../src/config/store.js';
 import { createApp } from '../src/app.js';
@@ -8,6 +10,7 @@ import { PostgresBookingLock } from '../src/modules/appointments/booking-lock.js
 import { ConfigurationService } from '../src/modules/configuration/configuration.service.js';
 import pino from 'pino';
 import { NotificationRepository } from '../src/modules/notifications/notification.repository.js';
+import { SmsDispatcher } from '../src/modules/notifications/notification.service.js';
 import { FakeCalendar, now, signedTool, testEnv } from './helpers.js';
 import { fixtureRows, makeWorkbook } from './fixtures/configuration.js';
 import type { CallContext } from '../src/types/domain.js';
@@ -15,21 +18,31 @@ import type { CallContext } from '../src/types/domain.js';
 type Db = ReturnType<typeof createDatabase>;
 type Turns = NonNullable<CallContext['turns']>;
 const phone = '+15195550123', otherPhone = '+15195550124';
+const platformSender = '+15195550133';
 const affirmative = (question: string): Turns => [{ role: 'agent', content: question }, { role: 'user', content: 'Yes' }];
 
 export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id: string) => Promise<unknown>) {
-  async function fixture(industry: 'painting' | 'bicycle' = 'bicycle', options: { private?: boolean, changes?: boolean, extraType?: boolean, estimate?: boolean } = {}) {
+  let inboundSequence = 0;
+  type Prepared = { action_token: string; question: string; sms_questions?: { question: string; purpose: string }[] };
+  async function fixture(industry: 'painting' | 'bicycle' = 'bicycle', options: {
+    private?: boolean, changes?: boolean, extraType?: boolean, estimate?: boolean, communications?: Record<string, string>,
+  } = {}) {
     const [db, peer] = databases();
     const id: string = randomUUID();
     await tenant(id);
     const calendar = new FakeCalendar(), clock = { time: now() };
     const logs: string[] = [];
     const logger = pino({ level: 'info' }, { write: line => { logs.push(line); } });
-    const sender = { sendSms: vi.fn(async (_input: { to: string, body: string }) => ({ sid: 'synthetic' })) };
+    const providerMessages = new Map<string, { sid: string; status: string; from: string; to: string; dateCreated: Date }>();
+    const sender = { sendSms: vi.fn(async (_input: { to: string, body: string, submissionId?: string }) => ({
+      sid: 'SM' + randomUUID().replaceAll('-', ''), status: 'queued',
+    })), readMessage: vi.fn(async (sid: string) => providerMessages.get(sid)!) };
     const capture = { code: '', readCode: vi.fn(async () => capture.code) };
     const env = {
       ...testEnv(),
       SMS_ENABLED: true,
+      ...(options.communications ? { TWILIO_PHONE_NUMBER: platformSender, TWILIO_ACCOUNT_SID: 'AC' + '1'.repeat(32),
+        TWILIO_AUTH_TOKEN: 'signed-fixture-only', TWILIO_WEBHOOK_ORIGIN: 'https://staging.example.test' } : {}),
       AREA_TOKEN_SECRET: 'test-area-secret-at-least-thirty-two-chars',
       APPOINTMENT_OTP_SECRET: 'test-otp-secret-at-least-thirty-two-chars'
     };
@@ -42,19 +55,26 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       lock: new PostgresBookingLock(connection.lockPool, 5000),
       logger,
       now: () => clock.time,
-      notifications: { enabled: true, wake: () => { } },
+      notifications: { wake: () => { } },
       verificationSms: sender,
+      twilioSms: sender,
       privateCapture: privateCapture ? capture : undefined
     });
     const app = launch(db), otherApp = launch(peer);
+    const inbound = '+1519555' + String(2000 + ++inboundSequence);
+    if (options.communications) await db.prisma.businessPhoneNumber.create({ data: { businessId: id, number: inbound } });
     const send = (tool: string, args: object = {}, turns: Turns | undefined = [], call = id, server = app) =>
-      signedTool(server, tool, args, { key: id, call: { agent_id: 'agent-' + id, call_id: call, transcript_object: turns } });
+      signedTool(server, tool, args, { key: id, call: { agent_id: 'agent-' + id, call_id: call, transcript_object: turns,
+        ...(options.communications ? { call_type: 'phone_call', direction: 'inbound', from_number: phone, to_number: inbound } : {}) } });
     await db.prisma.businessApiKey.create({ data: { businessId: id, kind: 'tools', label: 'test', secretHash: secretHash(id) } });
     await db.prisma.googleCalendarConnection.update({ where: { businessId: id }, data: { status: 'CONNECTED', googleSubject: id, selectedCalendarId: 'calendar-' + id } });
     const config = new ConfigurationService(db.prisma, new PostgresBookingLock(db.lockPool, 5000), 'sandbox');
     const publish = async (label: string, previous: string | null = null) => {
       const rows = fixtureRows(industry, label);
       rows['Business Info'] = rows['Business Info']!.filter(([key]) => key !== 'knowledge_version');
+      for (const [key, value] of Object.entries(options.communications ?? {})) {
+        rows['Business Info'] = [...rows['Business Info']!.filter(([field]) => field !== key), [key, value]];
+      }
       const types = rows.Appointments!;
       types[0]!.push('cancel_allowed', 'reschedule_allowed', 'estimate_required');
       types[1]!.push(String(options.changes ?? true), String(options.changes ?? true), String(options.estimate ?? false));
@@ -92,7 +112,20 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       slot_id: slot,
       ...args
     }, [], call);
-    const execute = (tool: string, p: { action_token: string, question: string }, call = id, server = app) => send(tool, { action_token: p.action_token }, affirmative(p.question), call, server);
+    const execute = (tool: string, p: Prepared, call = id, server = app, sms: string[] = []) => send(tool,
+      { action_token: p.action_token }, [
+        ...(p.sms_questions ?? []).filter(q => sms.includes(q.purpose)).flatMap(q => affirmative(q.question)), ...affirmative(p.question),
+      ], call, server);
+    const repository = (connection = db) => new NotificationRepository(connection.prisma, {
+      lock: new PostgresBookingLock(connection.lockPool, 5000), store: createStore(connection.prisma),
+      sender: platformSender, now: () => clock.time, fixturesAllowed: true,
+    });
+    const worker = (connection = db) => new SmsDispatcher(repository(connection), sender, logger);
+    const twilioPost = (path: string, input: Record<string, string>, signed = true) => {
+      const form = { AccountSid: env.TWILIO_ACCOUNT_SID!, ...input };
+      const signature = twilio.getExpectedTwilioSignature(env.TWILIO_AUTH_TOKEN!, env.TWILIO_WEBHOOK_ORIGIN! + path, form);
+      return request(app).post(path).type('form').set('X-Twilio-Signature', signed ? signature : 'wrong').send(form);
+    };
     const book = async (index = 0, customerPhone = phone) => {
       const slots = (await search().expect(200)).body.available_slots;
       const p = (await prepare(slots[index].slot_id, { customer_phone: customerPhone }).expect(200)).body;
@@ -102,7 +135,13 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     };
     const start = (number = phone, call = id) => send('start_appointment_verification', { phone: number }, affirmative('May I send a verification text to the number ending in ' + number.slice(-4) + '?'), call);
     const verify = async (call = id, number = phone) => {
+      const before = sender.sendSms.mock.calls.length;
       const challenge = (await start(number, call).expect(200)).body.challenge_id;
+      await vi.waitFor(async () => {
+        expect(sender.sendSms.mock.calls.length).toBeGreaterThan(before);
+        const row = await db.prisma.appointmentVerification.findUniqueOrThrow({ where: { id: challenge } });
+        expect(row.codeDigest).not.toBeNull();
+      });
       capture.code = sender.sendSms.mock.calls.at(-1)![0].body.match(/\b\d{6}\b/)![0];
       const r = await send('verify_appointment_customer', { challenge_id: challenge }, [], call).expect(200);
       expect(r.body.status).toBe('verified');
@@ -120,6 +159,12 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       calendar,
       sender,
       capture,
+      repository,
+      worker,
+      twilioPost,
+      providerMessages,
+      env,
+      serviceIds,
       send,
       search,
       prepare,
@@ -129,7 +174,6 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       start,
       publish,
       version,
-      serviceIds
     };
   }
   it('books two industries through the signed contract and denies cross-tenant slots, actions, customers and calendars', async () => {
@@ -204,16 +248,16 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(h.calendar.inserts).toBe(0);
   });
   it('serializes competing calls, recovers lost create responses after restart, and preserves post-call SMS', async () => {
-    const h = await fixture(), other = 'another-call';
+    const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } }), other = 'another-call';
     await h.send('get_business_information', {}, [], other);
-    const a = (await h.prepare((await h.search()).body.available_slots[0].slot_id, { sms_consent: true })).body;
+    const a = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
     const b = (await h.prepare((await h.search({}, other)).body.available_slots[0].slot_id, {}, other)).body;
     const insert = h.calendar.insert.bind(h.calendar);
     vi.spyOn(h.calendar, 'insert').mockImplementationOnce(async (...args) => {
       await insert(...args);
       throw Error('lost response');
     });
-    const first = await h.execute('create_appointment', a);
+    const first = await h.execute('create_appointment', a, h.id, h.app, ['appointment_updates']);
     expect(first.body.status).toBe('uncertain_outcome');
     const [x, y] = await Promise.all([h.send('get_action_status', { action_token: a.action_token }, [], h.id, h.otherApp), h.execute('create_appointment', a)]);
     expect(x.body.status).toBe('confirmed');
@@ -311,16 +355,16 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(deleteSpy).toHaveBeenCalledTimes(1);
     expect(await fetch()).toMatchObject({ status: 'CANCELLED', revision: 3 });
     const changes = await h.db.prisma.appointmentChange.findMany({ where: { appointmentId: appointment_id }, orderBy: { revision: 'asc' } });
-    expect(changes.map(c => c.notificationIntent)).toEqual([null, 'appointment_rescheduled', 'appointment_cancelled']);
+    expect(changes.map(c => c.notificationIntent)).toEqual(['appointment_booked', 'appointment_rescheduled', 'appointment_cancelled']);
     expect((await h.send('lookup_appointment', { authorization })).body.appointments[0].appointment_id).toBe(another.appointment_id);
   });
   it('releases both consented texts for two separate bookings after the owning call ends', async () => {
-    const h = await fixture();
+    const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
     for (let i = 0; i < 2; i++) {
-      const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id, { sms_consent: true })).body;
-      expect((await h.execute('create_appointment', p)).body.status).toBe('confirmed');
+      const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
+      expect((await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates'])).body.status).toBe('confirmed');
     }
-    const worker = new NotificationRepository(h.db.prisma);
+    const worker = h.repository();
     expect(await worker.claimNext()).toBeNull();
     await h.store.recordWebhook({ businessId: h.id, callId: h.id, event: 'call_ended', rank: 2, status: 'ended' });
     const first = await worker.claimNext(), second = await worker.claimNext();
@@ -328,6 +372,239 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(second?.recipient).toBe(phone);
     expect(first?.id).not.toBe(second?.id);
     expect(await worker.claimNext()).toBeNull();
+  });
+  it('persists reminders and invalidates each old revision through move and cancellation', async () => {
+    const h = await fixture('bicycle', { private: true, communications: { sms_updates_enabled: 'true', reminders_enabled: 'true' } });
+    const slot = (await h.search()).body.available_slots[0];
+    const p = (await h.prepare(slot.slot_id).expect(200)).body;
+    const { appointment_id } = (await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates', 'reminders'])).body;
+    const notices = () => h.db.prisma.smsNotification.findMany({ where: { appointmentId: appointment_id }, orderBy: { appointmentRevision: 'asc' } });
+    const first = (await notices()).find(n => n.eventKey === 'appointment-reminder')!;
+    expect(first.state).toBe('SCHEDULED');
+    expect(+first.availableAt).toBe(+new Date(slot.start) - 86_400_000);
+    const authorization = await h.verify();
+    const secondSlot = (await h.search({ authorization, appointment_id, date: '2026-10-19' })).body.available_slots[0];
+    const move = (await h.send('prepare_action', { action: 'RESCHEDULE_APPOINTMENT', request_id: 'move-sms', authorization,
+      appointment_id, slot_id: secondSlot.slot_id }).expect(200)).body;
+    expect((await h.execute('reschedule_appointment', move)).body.status).toBe('rescheduled');
+    expect(await notices()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.id, state: 'INVALIDATED' }),
+      expect.objectContaining({ eventKey: 'appointment-reminder', appointmentRevision: 2, state: 'SCHEDULED',
+        availableAt: new Date(+new Date(secondSlot.start) - 86_400_000) }),
+      expect.objectContaining({ eventKey: 'appointment-rescheduled', appointmentRevision: 2, state: 'PENDING' }),
+    ]));
+    const cancel = (await h.send('prepare_action', { action: 'CANCEL_APPOINTMENT', request_id: 'cancel-sms', authorization, appointment_id }).expect(200)).body;
+    expect((await h.execute('cancel_appointment', cancel)).body.status).toBe('cancelled');
+    expect((await notices()).filter(n => n.state !== 'INVALIDATED')).toEqual([
+      expect.objectContaining({ eventKey: 'appointment-cancelled', appointmentRevision: 3, state: 'PENDING' }),
+    ]);
+    h.sender.sendSms.mockClear();
+    h.clock.time = new Date(+h.clock.time + 600_001);
+    await h.worker().run();
+    expect(h.sender.sendSms).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.stringContaining('was cancelled') }));
+  });
+
+  it('skips short-notice reminders and tracks callback delivery after one submission across workers', async () => {
+    const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true', reminders_enabled: 'true' } });
+    h.clock.time = new Date('2026-10-12T15:00:00Z');
+    const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id).expect(200)).body;
+    expect(p.sms_questions.map((q: { purpose: string }) => q.purpose)).toEqual(['appointment_updates']);
+    await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates']).expect(200);
+    await h.worker().run();
+    expect(h.sender.sendSms).not.toHaveBeenCalled();
+    h.clock.time = new Date(+h.clock.time + 600_001);
+    await Promise.all([h.worker().run(), h.worker(databases()[1]).run()]);
+    expect(h.sender.sendSms).toHaveBeenCalledTimes(1);
+    const row = await h.db.prisma.smsNotification.findFirstOrThrow({ where: { businessId: h.id } });
+    expect(row.state).toBe('ACCEPTED');
+    const status = '/api/webhooks/twilio/status?submission=' + row.submissionId;
+    const payload = { MessageSid: row.twilioSid!, MessageStatus: 'delivered' };
+    await h.twilioPost(status, payload, false).expect(401);
+    await h.twilioPost(status, payload).expect(200);
+    await h.twilioPost(status, payload).expect(200);
+    await h.twilioPost(status, { ...payload, MessageStatus: 'sent' }).expect(200);
+    expect((await h.db.prisma.smsNotification.findUniqueOrThrow({ where: { id: row.id } })).state).toBe('DELIVERED');
+    expect(await h.db.prisma.smsProviderEvent.count({ where: { notificationId: row.id } })).toBe(2);
+  });
+
+  it('handles signed STOP and START across tenants and requires fresh consent', async () => {
+    const a = await fixture('painting', { communications: { sms_updates_enabled: 'true', reminders_enabled: 'true' } });
+    const b = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
+    for (const h of [a, b]) {
+      const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
+      await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates', 'reminders']).expect(200);
+    }
+    const inbound = '/api/webhooks/twilio/inbound';
+    const stop = { MessageSid: 'SM' + 'a'.repeat(32), Body: 'STOP', From: phone, To: platformSender };
+    const start = { ...stop, MessageSid: 'SM' + 'b'.repeat(32), OptOutType: 'START', Body: 'START' };
+    a.providerMessages.set(stop.MessageSid, { sid: stop.MessageSid, status: 'received', from: phone, to: platformSender, dateCreated: a.clock.time });
+    await a.twilioPost(inbound, stop, false).expect(401);
+    await a.twilioPost(inbound, stop).expect(200);
+    await a.twilioPost(inbound, stop).expect(200);
+    const rows = await a.db.prisma.smsNotification.findMany();
+    expect(new Set(rows.map(row => row.businessId))).toEqual(new Set([a.id, b.id]));
+    expect(rows.every(row => row.state === 'SUPPRESSED')).toBe(true);
+    const suppressed = (await b.prepare((await b.search()).body.available_slots[0].slot_id)).body;
+    expect(suppressed.sms_questions).toBeUndefined();
+    a.clock.time = b.clock.time = new Date(+a.clock.time + 120_000);
+    a.providerMessages.set(start.MessageSid, { sid: start.MessageSid, status: 'received', from: phone, to: platformSender, dateCreated: a.clock.time });
+    await a.twilioPost(inbound, start).expect(200);
+    await a.twilioPost(inbound, stop).expect(200);
+    const fresh = (await b.prepare((await b.search()).body.available_slots[0].slot_id)).body;
+    expect(fresh.sms_questions).toEqual([expect.objectContaining({ purpose: 'appointment_updates' })]);
+    await b.execute('create_appointment', fresh).expect(200);
+    b.clock.time = new Date(+b.clock.time + 600_001);
+    await b.worker().run();
+    expect(b.sender.sendSms).not.toHaveBeenCalled();
+  });
+
+  it('records signed voice withdrawal only for the authorized tenant and purpose', async () => {
+    const a = await fixture('painting', { communications: { sms_updates_enabled: 'true', reminders_enabled: 'true' } });
+    const b = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
+    for (const h of [a, b]) {
+      const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
+      await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates', 'reminders']).expect(200);
+    }
+    const args = { purpose: 'appointment_updates' };
+    const p = (await a.send('record_sms_opt_out', args).expect(200)).body;
+    expect(p.status).toBe('confirmation_required');
+    for (let i = 0; i < 2; i++) {
+      expect((await a.send('record_sms_opt_out', args, affirmative(p.question)).expect(200)).body.status).toBe('opted_out');
+    }
+    const rows = await a.db.prisma.smsNotification.findMany({ select: { businessId: true, eventKey: true, state: true } });
+    expect(rows).toEqual(expect.arrayContaining([
+      { businessId: a.id, eventKey: 'booking-confirmation', state: 'SUPPRESSED' },
+      { businessId: a.id, eventKey: 'appointment-reminder', state: 'SCHEDULED' },
+      { businessId: b.id, eventKey: 'booking-confirmation', state: 'PENDING' },
+    ]));
+    expect(await a.db.prisma.smsConsent.count({ where: { businessId: a.id, granted: false } })).toBe(1);
+  });
+
+  it('records unknown submission outcomes through worker restart and reconciles an exact signed callback', async () => {
+    const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
+    const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
+    await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates']).expect(200);
+    h.clock.time = new Date(+h.clock.time + 600_001);
+    h.sender.sendSms.mockRejectedValueOnce(new Error('timeout after submission'));
+    await h.worker().run();
+    await h.worker(databases()[1]).run();
+    expect(h.sender.sendSms).toHaveBeenCalledTimes(1);
+    const row = await h.db.prisma.smsNotification.findFirstOrThrow({ where: { businessId: h.id } });
+    expect(row.state).toBe('UNKNOWN');
+    await h.twilioPost('/api/webhooks/twilio/status?submission=' + row.submissionId, {
+      MessageSid: 'SM' + 'c'.repeat(32), MessageStatus: 'undelivered', ErrorCode: '30003',
+    }).expect(200);
+    expect((await h.db.prisma.smsNotification.findUniqueOrThrow({ where: { id: row.id } })).state).toBe('UNDELIVERED');
+  });
+
+  it('recovers claims before dispatch and retries only confirmed rate-limit rejections', async () => {
+    const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
+    const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
+    await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates']).expect(200);
+    h.clock.time = new Date(+h.clock.time + 600_001);
+    const claim = await h.repository().claimNext();
+    expect(claim).not.toBeNull();
+    const read = () => h.db.prisma.smsNotification.findUniqueOrThrow({ where: { id: claim!.id } });
+    expect(await read()).toMatchObject({ state: 'CLAIMED', dispatchStartedAt: null });
+    h.clock.time = new Date(+h.clock.time + 60_001);
+    h.sender.sendSms.mockRejectedValueOnce({ status: 429, code: 20429 });
+    await h.worker(databases()[1]).run();
+    expect(await read()).toMatchObject({ state: 'PENDING', attempts: 1, dispatchStartedAt: null });
+    await h.worker().run();
+    expect(h.sender.sendSms).toHaveBeenCalledTimes(1);
+    h.clock.time = new Date(+h.clock.time + 60_001);
+    await h.worker().run();
+    expect(await read()).toMatchObject({ state: 'ACCEPTED', attempts: 2 });
+  });
+
+  it('prepares and deduplicates leads and staff requests, and exposes the operator workflow', async () => {
+    const h = await fixture('bicycle', { communications: { lead_capture_enabled: 'true', staff_followup_enabled: 'true',
+      staff_sms_destinations: otherPhone, staff_term: 'service team' } });
+    const details = { customer_name: 'Fixture caller', customer_phone: phone, service_ids: h.serviceIds, problem_description: 'Please call about the repair.' };
+    const prepareLead = (request_id: string) => h.send('prepare_action', { ...details, action: 'CREATE_LEAD', request_id, urgency: 'urgent' });
+    const alternate = await h.send('prepare_action', { ...details, customer_phone: otherPhone, action: 'CREATE_LEAD', request_id: 'alternate' });
+    expect(alternate.body.status).toBe('verification_required');
+    const lead = (await prepareLead('lead-1').expect(200)).body;
+    expect((await h.send('create_lead', { action_token: lead.action_token }).expect(200)).body.status).toBe('confirmation_required');
+    const [first, repeat] = await Promise.all([h.execute('create_lead', lead), h.execute('create_lead', lead, h.id, h.otherApp)]);
+    expect(first.body).toMatchObject({ status: 'lead_recorded' });
+    expect(repeat.body).toEqual(first.body);
+    const again = (await prepareLead('lead-2').expect(200)).body;
+    expect((await h.execute('create_lead', again)).body).toEqual(first.body);
+    expect(await h.db.prisma.lead.count({ where: { businessId: h.id } })).toBe(1);
+    const booking = await h.book();
+    const second = await fixture('painting', { communications: { staff_followup_enabled: 'true', staff_sms_destinations: '+15195550128' } });
+    expect((await second.send('prepare_action', { action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'cross',
+      appointment_id: booking.appointment_id, reason: 'appointment_assistance', problem_description: 'Review this visit.' })).body.status)
+      .toBe('policy_restriction');
+    const proposal = (await h.send('prepare_action', { ...details, action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'staff-1',
+      reason: 'complaint', appointment_id: booking.appointment_id, lead_id: first.body.lead_id }).expect(200)).body;
+    const followup = (await h.execute('request_crew_followup', proposal).expect(200)).body;
+    expect(followup).toMatchObject({ status: 'followup_recorded', followup_status: 'pending', notification_status: 'queued' });
+    expect((await h.execute('request_crew_followup', proposal)).body.followup_id).toBe(followup.followup_id);
+    h.sender.sendSms.mockRejectedValueOnce({ status: 400, code: 21211 });
+    await h.worker().run();
+    const outcome = (await h.send('get_action_status', { action_token: proposal.action_token })).body;
+    expect(outcome.notification_outcomes).toEqual([expect.objectContaining({ state: 'FAILED' })]);
+    expect(outcome.followup_status).toBe('pending');
+    expect(h.sender.sendSms).toHaveBeenCalledWith(expect.objectContaining({ to: otherPhone }));
+    const path = '/api/operator/follow-ups/' + followup.followup_id;
+    await request(h.app).get(path).set('x-api-key', h.id).query({ business_id: h.id }).expect(401);
+    await request(h.app).get(path).set('x-operator-key', h.env.OPERATOR_API_KEY).query({ business_id: second.id }).expect(404);
+    await request(h.app).patch(path).set('x-operator-key', h.env.OPERATOR_API_KEY)
+      .send({ business_id: h.id, status: 'ACKNOWLEDGED' }).expect(200);
+    expect((await h.send('get_action_status', { action_token: proposal.action_token })).body.followup_status).toBe('acknowledged');
+    await h.publish('v2', h.version);
+    expect((await h.send('get_action_status', { action_token: lead.action_token })).body).toEqual(first.body);
+  });
+
+  it('confirms and corrects solicitation, prioritizes safety, and keeps unverified transfer disabled', async () => {
+    const a = await fixture('painting', { communications: { marketing_redirection_enabled: 'true', marketing_email: 'vendors@painting.example',
+      transfer_enabled: 'true', transfer_phone: otherPhone, staff_followup_enabled: 'true' } });
+    const b = await fixture('bicycle', { communications: { marketing_redirection_enabled: 'true', marketing_email: 'vendors@cycles.example' } });
+    for (const [h, email] of [[a, 'vendors@painting.example'], [b, 'vendors@cycles.example']] as const) {
+      const supplier = (await h.send('log_call_classification', { request_id: 'supplier', intents: ['supplier_or_partner'] })).body;
+      expect(supplier.status).toBe('classified');
+      const input = { request_id: 'marketing', intents: ['unsolicited_marketing'] };
+      const draft = (await h.send('log_call_classification', input)).body;
+      expect(draft.status).toBe('classification_needs_confirmation');
+      await h.search().expect(200);
+      expect((await h.send('log_call_classification', input, affirmative(draft.question))).body)
+        .toMatchObject({ status: 'marketing_redirect', marketing_email: email });
+      await h.search().expect(409);
+      const correction = { request_id: 'property-manager', intents: ['new_service_inquiry', 'human_assistance'] };
+      const pending = (await h.send('log_call_classification', correction)).body;
+      expect(pending.status).toBe('classification_needs_confirmation');
+      expect((await h.send('log_call_classification', correction, affirmative(pending.question))).body.status).toBe('classified');
+      await h.search().expect(200);
+      expect((await h.send('get_business_information', { fact: 'human_transfer' })).body.status).toBe('transfer_unavailable');
+      expect((await h.send('log_call_classification', { request_id: 'danger', intents: ['safety_concern', 'complaint'] })).body.safety_guidance)
+        .toContain('emergency services');
+    }
+    expect((await b.send('prepare_action', { action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'disabled', reason: 'complaint',
+      problem_description: 'Needs review' })).body).toMatchObject({ status: 'policy_restriction', reason: 'capability_unavailable' });
+    const queued = (await a.send('prepare_action', { action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'operator-queue', reason: 'complaint',
+      problem_description: 'Needs review' })).body;
+    expect((await a.execute('request_crew_followup', queued)).body.notification_status).toBe('queue_only');
+  });
+
+  it('rechecks an attested transfer against current hours, publication and marketing intent', async () => {
+    const h = await fixture('painting', { communications: { transfer_enabled: 'true', transfer_phone: otherPhone, staff_followup_enabled: 'true' } });
+    const startup = () => h.send('get_business_information');
+    const route = () => h.send('get_business_information', { fact: 'human_transfer' });
+    const active = await h.db.prisma.business.findUniqueOrThrow({ where: { id: h.id } });
+    await h.send('log_call_classification', { request_id: 'human', intents: ['human_assistance'] }).expect(200);
+    await request(h.app).put('/api/operator/businesses/' + h.id + '/transfer-approval').set('x-operator-key', h.env.OPERATOR_API_KEY)
+      .send({ agentId: 'agent-' + h.id, destination: otherPhone, publicationRevision: active.publicationRevision, stagingTestPassed: true }).expect(204);
+    expect((await route()).body.status).toBe('transfer_unavailable');
+    h.clock.time = new Date('2026-10-12T15:00:00Z');
+    expect((await route()).body).toEqual({ status: 'transfer_available', destination: otherPhone });
+    const input = { request_id: 'marketing-no-email', intents: ['unsolicited_marketing', 'human_assistance'] };
+    const p = (await h.send('log_call_classification', input)).body;
+    expect((await h.send('log_call_classification', input, affirmative(p.question))).body.status).toBe('marketing_decline');
+    expect((await route()).body.status).toBe('transfer_unavailable');
+    await h.publish('v2', h.version);
+    expect((await startup()).body.capabilities.transfer).toBe(false);
   });
   it('recovers a database failure after calendar insertion, rejects changed external events and preserves the reservation', async () => {
     const h = await fixture('bicycle', { private: true });

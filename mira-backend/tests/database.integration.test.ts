@@ -16,10 +16,7 @@ import { AppointmentService } from '../src/modules/appointments/appointment.serv
 import { PostgresBookingLock } from '../src/modules/appointments/booking-lock.js';
 import { demoBusiness, demoServices } from '../prisma/demo-data.js';
 import { testEnv, booking, callBooking, FakeCalendar, now, signedTool } from './helpers.js';
-import { createLead } from '../src/modules/leads/lead.service.js';
 import { retellBookingPrefix } from '../src/utils/identity.js';
-import { NotificationRepository } from '../src/modules/notifications/notification.repository.js';
-import { SmsDispatcher } from '../src/modules/notifications/notification.service.js';
 import { createLogger } from '../src/utils/logger.js';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
@@ -71,11 +68,15 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await db1.prisma.service.createMany({ data: demoServices() });
   }, 90000);
   beforeEach(async () => {
-    await db1.prisma.$transaction([db1.prisma.appointmentChange.deleteMany(),db1.prisma.appointmentServiceItem.deleteMany(),
+    await db1.prisma.$transaction([db1.prisma.smsProviderEvent.deleteMany(), db1.prisma.smsNotification.deleteMany(),
+      db1.prisma.smsConsent.deleteMany(), db1.prisma.smsInboundEvent.deleteMany(), db1.prisma.smsSenderSuppression.deleteMany(),
+      db1.prisma.followUpHistory.deleteMany(), db1.prisma.followUpService.deleteMany(), db1.prisma.staffFollowUp.deleteMany(),
+      db1.prisma.leadService.deleteMany(), db1.prisma.lead.deleteMany(), db1.prisma.callClassification.deleteMany(),
+      db1.prisma.appointmentChange.deleteMany(),db1.prisma.appointmentServiceItem.deleteMany(),
       db1.prisma.appointmentAction.deleteMany(),db1.prisma.appointmentSlot.deleteMany(),db1.prisma.appointmentVerification.deleteMany(),
       db1.prisma.estimateLine.deleteMany(), db1.prisma.estimate.deleteMany(),
-      db1.prisma.pricingContext.deleteMany(), db1.prisma.smsNotification.deleteMany(), db1.prisma.callLog.deleteMany(),
-      db1.prisma.webhookReceipt.deleteMany(), db1.prisma.lead.deleteMany(), db1.prisma.appointment.deleteMany(),
+      db1.prisma.pricingContext.deleteMany(), db1.prisma.callLog.deleteMany(),
+      db1.prisma.webhookReceipt.deleteMany(), db1.prisma.appointment.deleteMany(),
       db1.prisma.bookingAttempt.deleteMany(), db1.prisma.customer.deleteMany()]);
     await db1.prisma.googleOAuthState.deleteMany(); await db1.prisma.businessApiKey.deleteMany(); await db1.prisma.businessPhoneNumber.deleteMany();
     await db1.prisma.googleCalendarConnection.deleteMany({ where: { businessId: { not: 'demo-business' } } });
@@ -85,59 +86,18 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     if (admin) { try { await admin.query(`DROP SCHEMA "${schema}" CASCADE`); } finally { await admin.end(); } }
     if (embedded) await embedded.stop();
   }, 30000);
-  function services(smsEnabled = false) {
+  function services() {
     const calendar = new FakeCalendar();
     const store1 = createStore(db1.prisma), store2 = createStore(db2.prisma);
-    const notifications = { enabled: smsEnabled, wake() {} };
-    return { calendar, store1, store2, a: new AppointmentService(store1, calendar, new PostgresBookingLock(db1.lockPool, 2000), now, notifications), b: new AppointmentService(store2, calendar, new PostgresBookingLock(db2.lockPool, 2000), now, notifications) };
+    return { calendar, store1, store2, a: new AppointmentService(store1, calendar, new PostgresBookingLock(db1.lockPool, 2000), now), b: new AppointmentService(store2, calendar, new PostgresBookingLock(db2.lockPool, 2000), now) };
   }
-  it('creates one notification atomically with a consented booking across repeated and concurrent requests', async () => {
-    const { a, b } = services(true);
-    const input = booking({ sms_consent: true });
+  it('does not treat an internal booking boolean as customer consent', async () => {
+    const { a, b } = services();
+    const input = booking();
+    await expect(a.create({ ...input, sms_consent: true } as typeof input)).rejects.toThrow();
     const [first, second] = await Promise.all([a.create(input), b.create(input)]);
     expect(first.appointment_id).toBe(second.appointment_id);
-    expect(await db1.prisma.smsNotification.count()).toBe(1);
-    const notification = await db1.prisma.smsNotification.findFirstOrThrow();
-    await expect(db1.prisma.smsNotification.create({ data: { appointmentId: notification.appointmentId, businessId: notification.businessId, eventKey: notification.eventKey, recipient: notification.recipient, body: notification.body } })).rejects.toThrow();
-    expect(notification.state).toBe('PENDING');
-  });
-  it('requires consent, queues only when enabled, and does not backfill historical bookings', async () => {
-    const { a } = services(); await a.create(booking({ sms_consent: true }));
-    const enabled = services(true); await enabled.a.create(booking({ sms_consent: true }));
-    await enabled.a.create(booking({ booking_request_id: 'no-consent', appointment_start: '2026-10-12T11:00:00-04:00' }));
     expect(await db1.prisma.smsNotification.count()).toBe(0);
-  });
-  it('waits for durable end evidence, tolerates event ordering, and claims once across connections', async () => {
-    const { a, store1 } = services(true), context = { callId: 'call-sms-db', agentId: 'agent-demo' };
-    await a.create({ ...callBooking({ sms_consent: true }), business_id: 'demo-business' }, context);
-    const repo1 = new NotificationRepository(db1.prisma), repo2 = new NotificationRepository(db2.prisma);
-    expect(await repo1.claimNext()).toBeNull();
-    await store1.recordWebhook({ event: 'call_analyzed', businessId: 'demo-business', callId: context.callId, rank: 3, status: 'ended' });
-    await store1.recordWebhook({ event: 'call_started', businessId: 'demo-business', callId: context.callId, rank: 1, status: 'ongoing' });
-    const claimed = (await Promise.all([repo1.claimNext(), repo2.claimNext()])).filter(n => n !== null);
-    expect(claimed).toHaveLength(1);
-    // A crashed process leaves its claim durable, even before a Twilio response is recorded.
-    expect(await new NotificationRepository(db2.prisma).claimNext()).toBeNull();
-    await repo1.complete(claimed[0]!.id, { state: 'ACCEPTED', twilioSid: 'SM-db' });
-    expect((await db2.prisma.smsNotification.findFirstOrThrow()).twilioSid).toBe('SM-db');
-  });
-  it('sends once with competing dispatchers and handles end evidence arriving before confirmation', async () => {
-    const { a, store1 } = services(true), context = { callId: 'call-early-db', agentId: 'agent-demo' };
-    await store1.recordWebhook({ event: 'call_ended', businessId: 'demo-business', callId: context.callId, rank: 2, status: 'ended' });
-    await a.create({ ...callBooking({ sms_consent: true }), business_id: 'demo-business' }, context);
-    const sender = { sendSms: vi.fn().mockResolvedValue({ sid: 'SM-once' }) }, logger = createLogger('silent');
-    const d1 = new SmsDispatcher(new NotificationRepository(db1.prisma), sender, logger), d2 = new SmsDispatcher(new NotificationRepository(db2.prisma), sender, logger);
-    await Promise.all([d1.run(), d2.run()]); expect(sender.sendSms).toHaveBeenCalledTimes(1);
-    await Promise.all([d1.run(), d2.run()]); expect(sender.sendSms).toHaveBeenCalledTimes(1);
-  });
-  it('queues a recovered booking once after an uncertain calendar insertion', async () => {
-    const { a, b, store1 } = services(true);
-    vi.spyOn(store1, 'confirm').mockRejectedValueOnce(new Error('injected save failure'));
-    await expect(a.create(booking({ sms_consent: true }))).rejects.toMatchObject({ code: 'BOOKING_RECONCILIATION_REQUIRED' });
-    expect(await db1.prisma.smsNotification.count()).toBe(0);
-    const attempt = (await store1.unresolved('demo-business'))[0]!;
-    await b.reconcile(attempt); await b.reconcile(attempt);
-    expect(await db1.prisma.smsNotification.count()).toBe(1);
   });
   it('connects and persists normalized business-specific records', async () => { const { a, store1 } = services(); await store1.ping(); const r = await a.create(booking()); expect(r.status).toBe('confirmed'); expect(await db1.prisma.customer.count()).toBe(1); expect(await db1.prisma.appointment.count()).toBe(1); expect((await db2.prisma.customer.findFirst())!.phoneNumber).toBe('+15195550123'); });
   it('serializes conflicting attempts across independent connections', async () => { const { a, b, calendar } = services(); const result = await Promise.allSettled([a.create(booking()), b.create(booking({ booking_request_id: 'other' }))]); expect(result.filter(r => r.status === 'fulfilled')).toHaveLength(1); expect(calendar.inserts).toBe(1); expect(await db1.prisma.appointment.count()).toBe(1); });
@@ -172,7 +132,6 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(await db1.prisma.bookingAttempt.count()).toBe(1); expect(calendar.inserts).toBe(1);
   });
   it('recovers a database-save failure after a real persisted journal and fake Calendar insertion', async () => { const { a, b, store1, calendar } = services(); vi.spyOn(store1, 'confirm').mockRejectedValueOnce(new Error('injected failure')); await expect(a.create(booking())).rejects.toMatchObject({ code: 'BOOKING_RECONCILIATION_REQUIRED' }); expect((await db1.prisma.bookingAttempt.findFirst())!.state).toBe('INSERTING'); await b.reconcile((await createStore(db2.prisma).unresolved('demo-business'))[0]!); expect(await db1.prisma.appointment.count()).toBe(1); expect(calendar.inserts).toBe(1); });
-  it('deduplicates urgent leads concurrently', async () => { const { store1, store2 } = services(); const input = { business_id: 'demo-business', service_requested: 'pipe leak', notes: 'urgent callback', urgency: 'urgent' as const, lead_request_id: 'lead:one' }; const [first, second] = await Promise.all([createLead(store1, input), createLead(store2, input)]); expect(first.lead_id).toBe(second.lead_id); expect(await db1.prisma.lead.count()).toBe(1); });
   it('persists webhook receipts, out-of-order summaries and appointment association', async () => { const { store1, store2, a } = services(); await a.create({ ...callBooking(), business_id: 'demo-business' }, { callId: 'call-db', agentId: 'agent-demo' }); const analyzed = { event: 'call_analyzed' as const, businessId: 'demo-business', callId: 'call-db', status: 'ended', rank: 3, summary: 'Sample completed booking' }; await Promise.all([store1.recordWebhook(analyzed), store2.recordWebhook(analyzed)]); await store1.recordWebhook({ ...analyzed, event: 'call_started', rank: 1, status: 'ongoing', summary: undefined }); const call = await db1.prisma.callLog.findUniqueOrThrow({ where: { retellCallId: 'call-db' } }); expect(call.callStatus).toBe('ended'); expect(call.callSummary).toBe(analyzed.summary); expect(call.appointmentId).toBeTruthy(); expect(call.transcript).toBeNull(); expect(await db1.prisma.webhookReceipt.count()).toBe(2); });
   it('rejects cross-business foreign keys and duplicate customer phone numbers', async () => { await db1.prisma.customer.create({ data: { id: 'customer-one', businessId: 'demo-business', name: 'Sample', phoneNumber: '+15195550123' } }); await expect(db1.prisma.customer.create({ data: { businessId: 'demo-business', name: 'Other', phoneNumber: '+15195550123' } })).rejects.toThrow(); const other = demoBusiness('other'); await db1.prisma.business.upsert({ where: { id: other.id }, create: { ...other, operatingHours: other.operatingHours as unknown as Prisma.InputJsonObject }, update: {} }); await expect(db1.prisma.lead.create({ data: { businessId: 'other', customerId: 'customer-one', serviceRequested: 'repair', notes: 'sample', leadRequestId: 'bad-foreign-key', fingerprint: 'sample' } })).rejects.toThrow(); });
 
@@ -287,7 +246,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await request(app).get('/api/businesses/operator-created/google-calendar').set('x-api-key', secret).expect(401);
     await request(app).get('/api/businesses/operator-created/google-calendar').set('x-api-key', replacement.body.secret).expect(200);
   });
-  it('deduplicates equal booking and lead IDs within each tenant without coupling independent calendars', async () => {
+  it('deduplicates equal booking IDs within each tenant without coupling independent calendars', async () => {
     await tenant('tenant-a'); await tenant('tenant-b');
     for (const id of ['tenant-a', 'tenant-b']) await db1.prisma.googleCalendarConnection.update({ where: { businessId: id }, data: { googleSubject: id, selectedCalendarId: 'calendar-' + id, status: 'CONNECTED' } });
     const { a, b, calendar } = services();
@@ -297,9 +256,6 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect((await a.create(inputs[0]!)).appointment_id).toBe(first[0]!.appointment_id);
     expect((await b.create(inputs[1]!)).appointment_id).toBe(first[1]!.appointment_id);
     expect(await db1.prisma.customer.count()).toBe(2);
-    const leads = inputs.map(input => ({ business_id: input.business_id, lead_request_id: 'same-lead-id', service_requested: 'repair', notes: 'callback', urgency: 'routine' as const }));
-    const stored = await Promise.all(leads.map(input => createLead(createStore(db1.prisma), input)));
-    expect(stored[0]!.lead_id).not.toBe(stored[1]!.lead_id);
     expect(await createStore(db1.prisma).appointment(inputs[0]!.booking_request_id, 'missing')).toBeNull();
   });
   it('blocks account/calendar changes around unresolved bookings and resumes recovery only on the original connection', async () => {
@@ -488,7 +444,8 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await expect(db1.prisma.business.update({ where: { id: bicycle }, data: { activeConfigurationId: initialId } })).rejects.toThrow();
     await send(painting, 'check_availability', { service_ids: paintIds, date: '2026-10-12' }).expect(200).expect(({body})=>expect(body.status).toBe('missing_information'));
     await send(bicycle, 'check_availability', { service_ids: paintIds, date: '2026-10-12' }).expect(404);
-    await send(bicycle, 'create_lead', { service_requested: 'tune-up', notes: 'Please call', lead_request_id: 'test-lead' }).expect(409);
+    await send(bicycle, 'prepare_action', { action: 'CREATE_LEAD', request_id: 'test-lead', problem_description: 'Please call about a tune-up' })
+      .expect(200).expect(({ body }) => expect(body).toMatchObject({ status: 'policy_restriction', reason: 'capability_unavailable' }));
 
     const available = await send(bicycle, 'check_availability', { service_ids:bikeIds,service_address:'123 Example St',date:'2026-10-12' }).expect(200);
     const prepared=await send(bicycle,'prepare_action',{action:'CREATE_APPOINTMENT',request_id:'visit',slot_id:available.body.available_slots[0].slot_id,
@@ -571,9 +528,11 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     });
     const app = buildApp();
     const peer = buildApp(db2);
-    const send = (businessId: string, name: string, args: object = {}, overrides: { callId?: string; key?: string; app?: typeof app } = {}) =>
+    const send = (businessId: string, name: string, args: object = {}, overrides: {
+      callId?: string; key?: string; app?: typeof app; turns?: { role: string; content: string }[];
+    } = {}) =>
       signedTool(overrides.app ?? app, name, args, { key: overrides.key ?? businessId,
-        call: { call_id: overrides.callId ?? businessId, agent_id: 'agent-' + businessId } });
+        call: { call_id: overrides.callId ?? businessId, agent_id: 'agent-' + businessId, transcript_object: overrides.turns } });
     const stage = async (businessId: string, rows: ReturnType<typeof pricingRows>) => {
       const batch = await config.stage(businessId, 'operator-test', makeWorkbook(rows));
       expect(batch).toMatchObject({ classification: 'FIXTURE', diagnostics: [] });
@@ -585,12 +544,13 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       await config.activate(businessId, versionId, previous, 'operator-test', 'PUBLISH');
       return versionId;
     };
-    const setup = async (businessId: string, industry: 'painting' | 'bicycle', enabled = true) => {
+    const setup = async (businessId: string, industry: 'painting' | 'bicycle', enabled = true, staffFollowup = false) => {
       await tenant(businessId);
       await db1.prisma.businessApiKey.create({ data: { businessId, label: 'Test tools', kind: 'tools', secretHash: secretHash(businessId) } });
       await send(businessId, 'get_business_information').expect(503);
       const rows = pricingRows(industry, 'v1');
       if (!enabled) rows['Business Info']!.find(([key]) => key === 'estimates_enabled')![1] = 'false';
+      if (staffFollowup) rows['Business Info']!.push(['staff_followup_enabled', 'true']);
       const batch = await stage(businessId, rows);
       await expect(config.activate(businessId, batch.version!.id, null, 'operator-test', 'PUBLISH'))
         .rejects.toMatchObject({ code: 'CONFIGURATION_NOT_APPROVED' });
@@ -631,6 +591,29 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const appointment=await services().a.create(booking());
     await verifyAppointmentUpgrade(admin!,schema,['demo-business',id],appointment.appointment_id,result.body.estimate_id);
   },30000);
+
+  it('links same-call estimates to staff requests and rejects a foreign estimate', async () => {
+    const h = pricingHarness(), painting = 'staff-estimate-painting', bicycle = 'staff-estimate-bicycle';
+    await h.setup(painting, 'painting', true, true);
+    await h.setup(bicycle, 'bicycle', true, true);
+    const walls = await h.match(painting, 'walls'), service_area = await h.area(painting, walls.service_ids);
+    const context = await h.context(painting, { ...walls, service_area });
+    const result = await h.send(painting, 'calculate_estimate', { pricing_context_id: context.pricing_context_id, service_area,
+      service_ids: walls.service_ids, estimate_request_id: 'staff-estimate',
+      inputs: [{ service_id: walls.service_ids[0], fields: [{ field_id: 'wall_area', unit: 'sq_ft_wall', value: '416' }] }],
+    }).expect(200);
+    const input = { action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'staff-estimate', reason: 'estimate_review',
+      problem_description: 'Review the preliminary estimate.', estimate_id: result.body.estimate_id };
+    expect((await h.send(bicycle, 'prepare_action', input, { turns: [] }).expect(200)).body)
+      .toMatchObject({ status: 'policy_restriction', reason: 'invalid_reference' });
+    const proposal = (await h.send(painting, 'prepare_action', input, { turns: [] }).expect(200)).body;
+    const created = (await h.send(painting, 'request_crew_followup', { action_token: proposal.action_token }, {
+      turns: [{ role: 'agent', content: proposal.question }, { role: 'user', content: 'Yes' }],
+    }).expect(200)).body;
+    expect(created).toMatchObject({ status: 'followup_recorded', notification_status: 'queue_only', callback_available: false });
+    expect(await db1.prisma.staffFollowUp.findUnique({ where: { id: created.followup_id } }))
+      .toMatchObject({ businessId: painting, estimateId: result.body.estimate_id });
+  });
 
   it('prices the full painting project, persists exact amounts and retries once across connections', async () => {
     const h = pricingHarness(), paint = 'estimate-painting';
