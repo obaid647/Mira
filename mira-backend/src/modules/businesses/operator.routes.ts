@@ -5,6 +5,8 @@ import type { Env } from '../../config/env.js';
 import type { BookingLock, Store } from '../../types/domain.js';
 import { authenticate, newSecret, secretHash } from '../../middleware/auth.js';
 import { AppError } from '../../utils/errors.js';
+import { z } from 'zod';
+import { phoneSchema } from '../../utils/phone.js';
 import { businessCreateSchema, businessUpdateSchema, serviceCreateSchema, serviceUpdateSchema, routingSchema, credentialSchema, identifier } from './operator.schema.js';
 
 export function operatorRoutes(env: Env, store: Store, db: PrismaClient, lock: BookingLock) {
@@ -50,10 +52,35 @@ export function operatorRoutes(env: Env, store: Store, db: PrismaClient, lock: B
     const businessId = identifier.parse(req.params.businessId), { agentId, numbers } = routingSchema.parse(req.body);
     await lock.withBusinessLock(businessId, async () => db.$transaction(async tx => {
       await tx.business.update({ where: { id: businessId }, data: { retellAgentId: agentId } });
+      await tx.transferApproval.deleteMany({ where: { businessId } });
       await tx.businessPhoneNumber.deleteMany({ where: { businessId } });
       await tx.businessPhoneNumber.createMany({ data: numbers.map(number => ({ number, businessId })) });
     }));
     res.json({ agentId, numbers });
+  });
+  router.put('/:businessId/transfer-approval', async (req, res) => {
+    const businessId = identifier.parse(req.params.businessId);
+    const input = z.strictObject({ agentId: identifier, destination: phoneSchema,
+      publicationRevision: z.number().int().positive(), stagingTestPassed: z.literal(true) }).parse(req.body);
+    await lock.withBusinessLock(businessId, async assertHeld => {
+      const business = await store.business(businessId);
+      if (!business?.publication?.communications?.transfer || input.agentId !== business.retellAgentId
+        || input.destination !== business.publication.communications.transferPhone
+        || input.publicationRevision !== business.publication.revision
+        || !Object.values(business.operatingHours).some(windows => windows.length)
+        || await db.businessPhoneNumber.findUnique({ where: { number: input.destination } })) {
+        throw new AppError('TRANSFER_APPROVAL_MISMATCH', 'Transfer approval does not match the current destination, agent and publication.', 409);
+      }
+      const data = { agentId: input.agentId, destination: input.destination, publicationRevision: input.publicationRevision, verifiedAt: new Date() };
+      assertHeld();
+      await db.transferApproval.upsert({ where: { businessId }, create: { businessId, ...data }, update: data });
+    });
+    res.status(204).end();
+  });
+  router.delete('/:businessId/transfer-approval', async (req, res) => {
+    const businessId = identifier.parse(req.params.businessId);
+    await lock.withBusinessLock(businessId, async () => db.transferApproval.deleteMany({ where: { businessId } }));
+    res.status(204).end();
   });
   router.post('/:businessId/api-keys', async (req, res) => {
     const businessId = identifier.parse(req.params.businessId), input = credentialSchema.parse(req.body), secret = newSecret();
