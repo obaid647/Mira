@@ -6,7 +6,7 @@ export const appointmentContract = {
     example: { service_ids: ['VERIFIED_SERVICE_ID'] }
   },
   prepare_action: {
-    description: 'Freeze the selected action and details. Read the returned question exactly and wait for a separate explicit answer. Use WITHDRAW after a correction or withdrawal.',
+    description: 'Prepare the exact appointment, lead or staff follow-up. Ask each optional sms_questions entry separately in order, then read question exactly and wait for confirmation. Use WITHDRAW after a correction.',
     example: {
       action: 'CREATE_APPOINTMENT',
       request_id: 'booking-1',
@@ -44,4 +44,13 @@ export const appointmentContract = {
     example: { action_token: token }
   },
 } satisfies Record<keyof typeof appointmentTools, { description: string, example: object }>;
+
+export const communicationsContract = {
+  create_lead: { description: 'Record a CREATE_LEAD prepared action after exact caller confirmation.', example: { action_token: token } },
+  request_crew_followup: { description: 'Record a REQUEST_STAFF_FOLLOWUP prepared action after exact caller confirmation. Report the request and notification outcomes separately.', example: { action_token: token } },
+  log_call_classification: { description: 'Record the current caller intents. Read any returned question verbatim and repeat with the same request ID and intents after the customer answers. Use a new request ID for a correction.',
+    example: { request_id: 'intent-1', intents: ['new_service_inquiry'] } },
+  record_sms_opt_out: { description: 'Handle the caller’s request to stop SMS for this business. Read the returned question verbatim and repeat with the same scope after the caller confirms.',
+    example: { purpose: 'all' } },
+};
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { appointmentTools, outcome } from '../modules/appointments/workflow.schema.js';
-import { appointmentContract } from '../integrations/retell/appointment-contract.js';
+import { appointmentContract, communicationsContract } from '../integrations/retell/appointment-contract.js';
+import { classificationOutcome, optOutOutcome, transferOutcome } from '../modules/calls/reception-policy.js';
 import { hoursSchema } from '../modules/businesses/business.schema.js';
 import { callSchema } from '../integrations/retell/retell.adapter.js';
 import { retellArguments, type RetellFunction } from '../integrations/retell/retell.schemas.js';
@@ -75,7 +76,7 @@ export function createOpenApiDocument(now: Date) {
     tags: [
       { name: 'Health', description: 'Process health and database readiness.' },
       { name: 'Functions', description: 'Retell-signed calls with a tenant tools credential.' },
-      { name: 'Webhooks', description: 'Retell-signed events.' },
+      { name: 'Webhooks', description: 'Signed provider events.' },
     ],
     paths: {
       ...managementPaths,
@@ -109,9 +110,21 @@ export function createOpenApiDocument(now: Date) {
       ...Object.fromEntries(Object.entries(appointmentContract).map(([name,spec])=>[
         '/api/retell/'+name.replaceAll('_','-'),{post:functionOperation(name as RetellFunction,name.replaceAll('_',' '),name+'Input','AppointmentOutcome',spec.example,spec.description)},
       ])),
-      '/api/retell/create-lead': { post: functionOperation('create_lead', 'Save a lead', 'LeadInput', 'Lead',
-        { service_requested: 'service request', notes: 'Callback requested', urgency: 'routine', lead_request_id: 'lead:one' },
-        'Records a lead for a business with lead capture enabled. Reuse the request ID and arguments when retrying.') },
+      ...Object.fromEntries(Object.entries(communicationsContract).map(([name, spec]) => [
+        '/api/retell/' + name.replaceAll('_', '-'), { post: functionOperation(name as RetellFunction, name.replaceAll('_', ' '),
+          name + 'Input', name === 'log_call_classification' ? 'ClassificationOutcome' : name === 'record_sms_opt_out' ? 'SmsOptOutOutcome' : 'AppointmentOutcome',
+          spec.example, spec.description) },
+      ])),
+      ...Object.fromEntries(['inbound', 'status'].map(action => ['/api/webhooks/twilio/' + action, { post: {
+        tags: ['Webhooks'], operationId: 'twilioSms' + action, summary: action === 'inbound' ? 'Receive a sender opt-out or opt-in' : 'Track SMS provider delivery',
+        security: [{ TwilioSignature: [] }],
+        ...(action === 'status' ? { parameters: [{ name: 'submission', in: 'query', schema: { type: 'string', format: 'uuid' } }] } : {}),
+        requestBody: { required: true, content: { 'application/x-www-form-urlencoded': { schema: {
+          type: 'object', required: ['AccountSid', 'MessageSid', ...(action === 'inbound' ? ['From', 'To'] : ['MessageStatus'])],
+          additionalProperties: { type: 'string' },
+        } } } },
+        responses: { '200': { description: 'Provider event acknowledged.' }, ...errors },
+      } }])),
       '/api/webhooks/retell': { post: {
         tags: ['Webhooks'], operationId: 'retellWebhook', summary: 'Receive a signed Retell call event',
         description: 'Requires a genuine signature for the exact JSON body. The agent and inbound number must map to the same business.',
@@ -127,6 +140,7 @@ export function createOpenApiDocument(now: Date) {
         ApiKey: { type: 'apiKey', in: 'header', name: 'x-api-key', description: 'Revocable tenant credential scoped to tools or calendar management.' },
         OperatorKey: { type: 'apiKey', in: 'header', name: 'x-operator-key', description: 'Provisioning and calendar administration credential.' },
         RetellSignature: { type: 'apiKey', in: 'header', name: 'x-retell-signature', description: 'Fresh Retell signature for the exact request body.' },
+        TwilioSignature: { type: 'apiKey', in: 'header', name: 'x-twilio-signature', description: 'Twilio signature over the public URL and form parameters.' },
       },
       schemas: {
         ...managementSchemas,
@@ -138,19 +152,24 @@ export function createOpenApiDocument(now: Date) {
         PricingRequirements: inputSchema(requirementsResponse), Estimate: inputSchema(estimateResponse),
         ...Object.fromEntries(Object.entries(appointmentTools).map(([name,schema])=>[name+'Input',inputSchema(schema)])),
         AppointmentOutcome:inputSchema(outcome),
-        LeadInput: inputSchema(retellArguments.create_lead), RetellCall: inputSchema(callSchema), WebhookInput: inputSchema(webhookPayloadSchema),
+        ...Object.fromEntries(Object.keys(communicationsContract).map(name => [name + 'Input', inputSchema(retellArguments[name as keyof typeof communicationsContract])])),
+        ClassificationOutcome: inputSchema(classificationOutcome),
+        SmsOptOutOutcome: inputSchema(optOutOutcome),
+        RetellCall: inputSchema(callSchema), WebhookInput: inputSchema(webhookPayloadSchema),
         Health: inputSchema(z.object({ success, status: z.literal('ok') })),
         Ready: inputSchema(z.object({ success, status: z.literal('ready') })),
         BusinessInformation: inputSchema(z.union([z.object({
           ...publication, name: z.string(), ...publicContact,
-          marketing_email: z.string().nullable(), timezone: z.string(), operating_hours: hoursSchema,
+          marketing_email: z.null(), staff_term: z.string().nullable(), timezone: z.string(), operating_hours: hoursSchema,
           service_area: z.array(z.string()), current_local_time: z.iso.datetime({ offset: true }),
           capabilities: z.object({
             appointment_booking: z.boolean(), direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.boolean(), knowledge_search: z.boolean(),
-            customer_verification: z.literal(false), transfer: z.literal(false), reminders: z.literal(false), service_area_check: z.boolean(),
+            customer_verification: z.literal(false), transfer: z.boolean(), reminders: z.boolean(), service_area_check: z.boolean(),
+            sms_updates: z.boolean(), staff_followup: z.boolean(), marketing_redirection: z.boolean(),
           }),
           sources: workbookSources,
-        }), z.object({ ...publication, fact: z.enum(businessFacts), status: z.enum(['verified', 'missing']), value: factValue, sources: workbookSources })])),
+        }), z.object({ ...publication, fact: z.enum(businessFacts), status: z.enum(['verified', 'missing']), value: factValue, sources: workbookSources }),
+          transferOutcome])),
         ServiceVerification: inputSchema(verificationResponse),
         ServiceDetails: inputSchema(z.object({ ...publication, status: z.enum(['verified', 'missing']), details: z.array(z.object({
           service_id: z.string(), name: z.string(), status: z.enum(['verified', 'missing']), sources: workbookSources,
@@ -165,7 +184,6 @@ export function createOpenApiDocument(now: Date) {
           area_token: z.string().optional(), expires_at: z.iso.datetime().optional(),
         })),
         KnowledgeGap: inputSchema(z.object({ ...publication, status: z.literal('logged') })),
-        Lead: inputSchema(z.object({ success, lead_id: z.string(), status: z.literal('open'), message: z.string() })),
         Error: inputSchema(z.object({ success: z.literal(false), error_code: z.string(), message: z.string(), request_id: z.string() })),
       },
     },

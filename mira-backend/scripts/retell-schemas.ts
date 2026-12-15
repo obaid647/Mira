@@ -1,4 +1,4 @@
-import { appointmentContract } from '../src/integrations/retell/appointment-contract.js';
+import { appointmentContract, communicationsContract } from '../src/integrations/retell/appointment-contract.js';
 import { z } from 'zod';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { retellArguments } from '../src/integrations/retell/retell.schemas.js';
@@ -25,8 +25,6 @@ const descriptions: Record<string, string> = {
   date_from: 'First local date in an inclusive search range. Supply date_to as well.',
   date_to: 'Last local date in an inclusive search range.',
   date: 'Search this local date. Omit all date fields to find the earliest available appointment.',
-  sms_consent: 'Set true only after the caller agrees to receive a confirmation text at customer_phone.',
-  lead_request_id: 'Use the same request identifier and arguments when retrying a lead.',
   pricing_context_id: 'Copy the unexpired ID from get_pricing_requirements for this exact scope. Refresh it if scope, location, or publication changes.',
   estimate_request_id: 'Use one stable identifier for this calculation. Reuse it and all arguments on retry. Start a new identifier after corrections or a scope or location change.',
   service_area: 'If required, copy the successful verify_service_area token and the exact confirmed location for the complete project scope.',
@@ -34,7 +32,7 @@ const descriptions: Record<string, string> = {
 };
 
 const toolDescriptions: Partial<Record<keyof typeof retellArguments, string>> = {
-  ...Object.fromEntries(Object.entries(appointmentContract).map(([name,s])=>[name,s.description])),
+  ...Object.fromEntries(Object.entries({ ...appointmentContract, ...communicationsContract }).map(([name,s])=>[name,s.description])),
   get_pricing_requirements: 'Get questions and approved input rules for the complete supported get_services scope, then set up a short-lived pricing context.',
   calculate_estimate: 'Calculate a preliminary, non-binding range based on supplied details. If estimated, read the tax status and assumptions and say that the range may change and requires staff review before an official quote.',
 };
