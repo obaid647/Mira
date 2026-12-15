@@ -7,6 +7,8 @@
         "CREATE_APPOINTMENT",
         "RESCHEDULE_APPOINTMENT",
         "CANCEL_APPOINTMENT",
+        "CREATE_LEAD",
+        "REQUEST_STAFF_FOLLOWUP",
         "WITHDRAW"
       ],
       "description": "Verified caller information for action."
@@ -59,15 +61,59 @@
       "maxLength": 2000,
       "description": "Verified caller information for problem description."
     },
-    "sms_consent": {
-      "type": "boolean",
-      "description": "Set true only after the caller agrees to receive a confirmation text at customer_phone."
-    },
     "estimate_id": {
       "type": "string",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
       "description": "Verified caller information for estimate id."
+    },
+    "lead_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Verified caller information for lead id."
+    },
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+    },
+    "service_location": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "Verified caller information for service location."
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "final_quote",
+        "estimate_review",
+        "unsupported_pricing",
+        "complex_request",
+        "missing_information",
+        "appointment_assistance",
+        "manual_appointment_verification",
+        "complaint",
+        "warranty",
+        "human_requested"
+      ],
+      "description": "Verified caller information for reason."
+    },
+    "urgency": {
+      "type": "string",
+      "enum": [
+        "unknown",
+        "routine",
+        "urgent"
+      ],
+      "description": "Verified caller information for urgency."
     }
   },
   "required": [
@@ -75,5 +121,5 @@
     "request_id"
   ],
   "additionalProperties": false,
-  "description": "Freeze the selected action and details. Read the returned question exactly and wait for a separate explicit answer. Use WITHDRAW after a correction or withdrawal."
+  "description": "Prepare the exact appointment, lead or staff follow-up. Ask each optional sms_questions entry separately in order, then read question exactly and wait for confirmation. Use WITHDRAW after a correction."
 }
