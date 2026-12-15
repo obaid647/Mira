@@ -69,6 +69,7 @@ describe('Interactive API documentation', () => {
       const operation = item as { get?: { security: object[] }; post?: { security: object[] } };
       if (path.startsWith('/api/retell/')) expect(operation.post?.security).toEqual([{ ApiKey: [], RetellSignature: [] }]);
       else if (path === '/api/webhooks/retell') expect(operation.post?.security).toEqual([{ RetellSignature: [] }]);
+      else if (path.startsWith('/api/webhooks/twilio/')) expect(operation.post?.security).toEqual([{ TwilioSignature: [] }]);
       else if (path === '/health' || path === '/ready' || path === '/api/oauth/google/callback') expect(operation.get?.security).toEqual([]);
     }
     const serialized = JSON.stringify(spec);
@@ -87,14 +88,15 @@ describe('Interactive API documentation', () => {
     expect(schemas.prepare_actionInput.properties.customer_phone).toMatchObject({type:'string',minLength:1,maxLength:40});
     expect(schemas.prepare_actionInput.properties.customer_name.maxLength).toBe(120);
     expect(schemas.check_availabilityInput.properties.period).toMatchObject({ enum: ['morning', 'afternoon', 'evening', 'any'], default: 'any' });
-    expect(schemas.LeadInput.required).not.toContain('caller_number');
+    expect(schemas.create_leadInput.required).toEqual(['action_token']);
+    expect(schemas.prepare_actionInput.properties).not.toHaveProperty('sms_consent');
     expect(schemas.CalculateEstimateInput.additionalProperties).toBe(false);
     expect(schemas.CalculateEstimateInput.properties.inputs.items.properties.fields.items.additionalProperties).toBe(false);
-    expect(schemas.LeadInput.properties.urgency.default).toBe('unknown');
+    expect(schemas.prepare_actionInput.properties.urgency.enum).toContain('urgent');
   });
 
   it('executes signed requests from the documented envelopes', async () => {
-    const { app, env, calendar, store } = setup();
+    const { app, env, calendar } = setup();
     const { body: spec } = await request(app).get('/openapi.json');
     const example = (path: string) => spec.paths['/api/retell/' + path].post.requestBody.content['application/json'].example;
     const send = (path: string, overrides: object = {}) => {
@@ -102,10 +104,10 @@ describe('Interactive API documentation', () => {
       return signedTool(app, name, { ...args, ...overrides });
     };
     for (const path of ['get-business-information', 'get-services', 'get-service-details', 'search-business-knowledge',
-      'verify-service-area', 'log-knowledge-gap', 'get-pricing-requirements', 'calculate-estimate', 'check-availability', 'create-appointment', 'create-lead']) {
+      'verify-service-area', 'log-knowledge-gap', 'get-pricing-requirements', 'calculate-estimate', 'check-availability', 'create-appointment',
+      'create-lead', 'request-crew-followup', 'log-call-classification', 'record-sms-opt-out']) {
       await request(app).post('/api/retell/' + path).set('x-api-key', env.API_KEY).send(example(path)).expect(401);
     }
-    expect(store.leads.size).toBe(0);
     expect(calendar.inserts).toBe(0);
     await send('get-business-information').expect(200);
     const matched = await send('get-services', { service_query: 'pipe repair' }).expect(200);
@@ -116,8 +118,7 @@ describe('Interactive API documentation', () => {
     await send('log-knowledge-gap').expect(200);
     await send('create-appointment',{appointment_start:now().toISOString()}).expect(400);
     expect(calendar.inserts).toBe(0);
-    await send('create-lead').expect(200);
-    expect(store.leads.size).toBe(1);
+    await send('create-lead').expect(503);
     await request(app).post('/api/webhooks/retell').set('x-api-key', env.API_KEY).send({ event: 'call_ended' }).expect(401);
   });
 

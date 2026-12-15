@@ -2,17 +2,16 @@ import { createHmac, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { createApp } from '../src/app.js';
 import { demoBusiness, demoServices } from '../prisma/demo-data.js';
-import type { Appointment, Attempt, BookingInput, BookingLock, Business, CallContext, Interval, KnowledgeEntry, KnowledgeGapRecord, LeadInput, Publication, Service, Store, WebhookUpdate } from '../src/types/domain.js';
+import type { Appointment, Attempt, BookingInput, BookingLock, Business, CallContext, Interval, KnowledgeEntry, KnowledgeGapRecord, Publication, Service, Store, WebhookUpdate } from '../src/types/domain.js';
 import type { Calendar, CalendarEvent } from '../src/integrations/google-calendar/calendar.types.js';
 import { overlaps } from '../src/modules/appointments/availability.service.js';
 import { AppError } from '../src/utils/errors.js';
 import { parseEnv } from '../src/config/env.js';
-import { bookingSms } from '../src/modules/notifications/booking-sms.js';
 import type { NotificationStore, PendingSms, SmsResult } from '../src/modules/notifications/notification.repository.js';
 import { secretHash } from '../src/middleware/auth.js';
 export const now = () => new Date('2026-10-11T12:00:00Z');
 export const testEnv = () => ({ ...parseEnv({ NODE_ENV: 'test', CONFIGURATION_ENVIRONMENT: 'sandbox', OPERATOR_API_KEY: 'test-operator-key-that-is-long-enough-123456', DATABASE_URL: 'postgresql://localhost:5432/mira', DATABASE_SSL: 'false', RETELL_API_KEY: 'test-retell-key', LOG_LEVEL: 'silent' }), API_KEY: 'test-api-key-that-is-long-enough-123456' });
-export const booking = (overrides: Partial<BookingInput> = {}): BookingInput => ({ business_id: 'demo-business', service_id: 'pipe-repair', customer_name: 'Sample Caller', customer_phone: '+15195550123', service_address: '123 Sample Street, Cambridge, ON', appointment_start: '2026-10-12T09:00:00-04:00', problem_description: 'Basement pipe leaking', booking_request_id: 'call-test:booking:1', sms_consent: false, ...overrides });
+export const booking = (overrides: Partial<BookingInput> = {}): BookingInput => ({ business_id: 'demo-business', service_id: 'pipe-repair', customer_name: 'Sample Caller', customer_phone: '+15195550123', service_address: '123 Sample Street, Cambridge, ON', appointment_start: '2026-10-12T09:00:00-04:00', problem_description: 'Basement pipe leaking', booking_request_id: 'call-test:booking:1', ...overrides });
 export function callBooking(overrides?: Partial<BookingInput>) {
   const { business_id: _business, booking_request_id: _request, ...args } = booking(overrides);
   return args;
@@ -34,7 +33,6 @@ export class MemoryStore implements Store, NotificationStore {
   gaps = new Map<string, KnowledgeGapRecord>();
   attempts = new Map<string, Attempt>(); appointments = new Map<string, Appointment>();
   customers = new Map<string, { id: string; name: string; phone: string }>();
-  leads = new Map<string, { id: string; fingerprint: string; input: LeadInput; callId: string | null }>();
   calls = new Map<string, WebhookUpdate & { appointmentId?: string }>(); receipts = new Set<string>();
   credentials = new Map([[secretHash(testEnv().API_KEY), { id: 'test-key', businessId: 'demo-business', kind: 'tools', revokedAt: null as Date | null }]]);
   numbers = new Map<string, string>(); loadedCalls = new Map<string, { businessId: string; versionId?: string; revision?: number }>();
@@ -81,18 +79,12 @@ export class MemoryStore implements Store, NotificationStore {
     return { ...attempt };
   }
   async markAttempt(id: string, businessId: string, state: Attempt['state'], failureCode?: string) { Object.assign(this.attempts.get(this.key(businessId, id))!, { state, failureCode: failureCode ?? null }); }
-  async confirm(a: Attempt, queueSms = false) {
+  async confirm(a: Attempt) {
     const existing = this.appointments.get(this.key(a.businessId, a.bookingRequestId));
     if (existing) return existing;
     const appointment = { id: randomUUID(), businessId: a.businessId, customerId: a.customerId, bookingRequestId: a.bookingRequestId, googleCalendarEventId: a.eventId, startTime: a.startTime, endTime: a.endTime, retellCallId: a.retellCallId };
     this.appointments.set(this.key(a.businessId, a.bookingRequestId), appointment);
     await this.markAttempt(a.bookingRequestId, a.businessId, 'CONFIRMED');
-    if (queueSms && a.snapshot.sms_consent) {
-      const id = randomUUID();
-      this.notifications.set(id, { id, appointmentId: appointment.id, recipient: a.snapshot.customer_phone,
-        body: bookingSms(this.businesses.get(a.businessId)!, this.serviceRecords.find(s => s.id === a.serviceId)!.name, a.startTime),
-        retellCallId: a.retellCallId, state: 'PENDING' });
-    }
     return appointment;
   }
   async claimNext() {
@@ -101,15 +93,11 @@ export class MemoryStore implements Store, NotificationStore {
     row.state = 'CLAIMED';
     return { ...row };
   }
-  async complete(id: string, result: SmsResult) { Object.assign(this.notifications.get(id)!, result); }
+  async submit(notification: PendingSms, send: (input: PendingSms) => Promise<SmsResult>) {
+    Object.assign(this.notifications.get(notification.id)!, await send(notification));
+  }
   async reservations(businessId: string, calendarId: string, range: Interval, exclude?: string) { return [...this.attempts.values()].filter(a => a.businessId === businessId && a.calendarId === calendarId && a.bookingRequestId !== exclude && a.state !== 'FAILED').map(a => ({ start: a.reservedStart, end: a.reservedEnd })).filter(a => overlaps(a, range)); }
   async unresolved(businessId: string) { return [...this.attempts.values()].filter(a => a.businessId === businessId && (a.state === 'PREPARED' || a.state === 'INSERTING')); }
-  async createLead(input: LeadInput, fingerprint: string, context?: CallContext, allowNew = true) {
-    const key = this.key(input.business_id, input.lead_request_id), existing = this.leads.get(key);
-    if (existing) { if (existing.fingerprint !== fingerprint || existing.callId !== (context?.callId ?? null)) throw new AppError('IDEMPOTENCY_CONFLICT', 'Conflicting request.', 409); return { id: existing.id }; }
-    if (!allowNew) throw new AppError('CAPABILITY_UNAVAILABLE', 'Lead capture is unavailable for this business.', 409);
-    const lead = { id: randomUUID(), fingerprint, input, callId: context?.callId ?? null }; this.leads.set(key, lead); return { id: lead.id };
-  }
   async recordWebhook(u: WebhookUpdate) {
     if ((this.calls.get(u.callId)?.businessId ?? u.businessId) !== u.businessId) throw new AppError('UNAUTHORIZED', 'Wrong call owner.', 401);
     const key = u.event + ':' + u.callId;

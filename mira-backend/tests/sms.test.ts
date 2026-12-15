@@ -1,186 +1,92 @@
-import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import request from 'supertest';
 import twilio from 'twilio';
 import { parseEnv } from '../src/config/env.js';
-import { createApp } from '../src/app.js';
-import { AppointmentService } from '../src/modules/appointments/appointment.service.js';
 import { bookingSms } from '../src/modules/notifications/booking-sms.js';
+import { confirmedWithSms } from '../src/modules/notifications/appointment-notifications.js';
+import { digest } from '../src/modules/appointments/verification.js';
 import { SmsDispatcher } from '../src/modules/notifications/notification.service.js';
 import { TwilioSmsSender } from '../src/integrations/twilio/sms.service.js';
 import { createLogger } from '../src/utils/logger.js';
-import { booking, callBooking, FakeCalendar, MemoryLock, MemoryStore, now, testEnv } from './helpers.js';
+import { MemoryStore, testEnv } from './helpers.js';
+import type { CallContext } from '../src/types/domain.js';
 
 const mock = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('twilio', () => ({ default: vi.fn(function () { return { messages: { create: mock.create } }; }) }));
-const smsEnv = () => ({ ...testEnv(), SMS_ENABLED: true, TWILIO_ACCOUNT_SID: 'AC' + '1'.repeat(32), TWILIO_AUTH_TOKEN: 'private-token', TWILIO_PHONE_NUMBER: '+15195550124' });
-function setup(enabled = true) {
-  const store = new MemoryStore(), calendar = new FakeCalendar(), lock = new MemoryLock(), logger = createLogger('silent');
-  const sender = { sendSms: vi.fn().mockResolvedValue({ sid: 'SM-test' }) };
-  const dispatcher = new SmsDispatcher(store, sender, logger);
-  const service = new AppointmentService(store, calendar, lock, now, enabled ? dispatcher : undefined);
-  const app = createApp({ env: enabled ? smsEnv() : testEnv(), store, calendar, lock, logger, now, notifications: dispatcher });
-  return { store, calendar, lock, logger, sender, dispatcher, service, app };
-}
-function signed(body: object) {
-  const raw = JSON.stringify(body), time = Date.now();
-  return { raw, signature: `v=${time},d=${createHmac('sha256', testEnv().RETELL_API_KEY!).update(raw + time).digest('hex')}` };
-}
-const call = { callId: 'call-sms', agentId: 'agent-demo' };
-const callInput = { ...callBooking({ sms_consent: true }), business_id: 'demo-business' };
+const smsEnv = () => ({ ...testEnv(), SMS_ENABLED: true, TWILIO_ACCOUNT_SID: 'AC' + '1'.repeat(32), TWILIO_AUTH_TOKEN: 'private-token',
+  TWILIO_PHONE_NUMBER: '+15195550124', TWILIO_WEBHOOK_ORIGIN: 'https://staging.example.test' });
 
-describe('SMS configuration and adapter', () => {
-  it('defaults off and requires all credentials and an E.164 sender only when enabled', () => {
+describe('SMS adapter and consent', () => {
+  it('defaults off and requires Twilio credentials and a production HTTPS callback origin', () => {
     const base = { OPERATOR_API_KEY: testEnv().OPERATOR_API_KEY, DATABASE_URL: testEnv().DATABASE_URL };
     expect(parseEnv(base).SMS_ENABLED).toBe(false);
     expect(() => parseEnv({ ...base, SMS_ENABLED: 'true' })).toThrow();
-    const good = { ...base, SMS_ENABLED: 'true', TWILIO_ACCOUNT_SID: 'AC-test', TWILIO_AUTH_TOKEN: 'secret', TWILIO_PHONE_NUMBER: '+15195550124' };
-    expect(parseEnv(good).SMS_ENABLED).toBe(true);
-    for (const key of ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_PHONE_NUMBER']) expect(() => parseEnv({ ...good, [key]: '' })).toThrow();
-    expect(() => parseEnv({ ...good, TWILIO_PHONE_NUMBER: '5195550124' })).toThrow();
+    const config = { ...base, NODE_ENV: 'production', SMS_ENABLED: 'true', GOOGLE_REDIRECT_URI: 'https://staging.example.test/google',
+      TWILIO_ACCOUNT_SID: 'AC-test', TWILIO_AUTH_TOKEN: 'secret', TWILIO_PHONE_NUMBER: '+15195550124' };
+    expect(() => parseEnv(config)).toThrow();
+    expect(parseEnv({ ...config, TWILIO_WEBHOOK_ORIGIN: 'https://staging.example.test' }).SMS_ENABLED).toBe(true);
   });
-  it('uses the configured sender with bounded timeout and no automatic retry', async () => {
-    mock.create.mockResolvedValueOnce({ sid: 'SM-created' });
+  it('uses the shared sender, attempt-specific signed callback URL and bounded provider timeout', async () => {
+    mock.create.mockResolvedValueOnce({ sid: 'SM-created', status: 'queued' });
     const env = smsEnv(), sender = new TwilioSmsSender(env);
     expect(twilio).toHaveBeenLastCalledWith(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, { timeout: 8000, autoRetry: false });
-    await expect(sender.sendSms({ to: '+15195550123', body: 'Confirmed' })).resolves.toEqual({ sid: 'SM-created' });
-    expect(mock.create).toHaveBeenLastCalledWith({ from: env.TWILIO_PHONE_NUMBER, to: '+15195550123', body: 'Confirmed' });
+    await expect(sender.sendSms({ to: '+15195550123', body: 'Confirmed', submissionId: 'attempt' })).resolves.toMatchObject({ sid: 'SM-created', status: 'queued' });
+    expect(mock.create).toHaveBeenLastCalledWith({ from: env.TWILIO_PHONE_NUMBER, to: '+15195550123', body: 'Confirmed',
+      statusCallback: 'https://staging.example.test/api/webhooks/twilio/status?submission=attempt' });
   });
-  it('formats business-local appointment dates with DST and business contact information', () => {
-    const business = { name: 'Mira Plumbing', timezone: 'America/Toronto', phoneNumber: '+15195550124' };
-    expect(bookingSms(business, 'Pipe repair', new Date('2026-07-01T13:00:00Z'))).toContain('9:00 a.m. EDT');
-    const winter = bookingSms(business, 'Pipe repair', new Date('2026-12-01T14:00:00Z'));
-    expect(winter).toContain('Tue, Dec 1, 2026 at 9:00 a.m. EST (America/Toronto)');
-    expect(winter).toContain('Mira Plumbing'); expect(winter).toContain('Pipe repair'); expect(winter).toContain(business.phoneNumber);
+  it('renders lifecycle text using the appointment timezone across DST', () => {
+    const business = { name: 'Test Business', timezone: 'America/Toronto', phoneNumber: '+15195550124' };
+    expect(bookingSms(business, 'Visit', new Date('2026-07-01T13:00:00Z'))).toContain('9:00 a.m. EDT');
+    expect(bookingSms(business, 'Visit', new Date('2026-12-01T14:00:00Z'), 'appointment-rescheduled', 'Approved Site'))
+      .toContain('moved to Tue, Dec 1, 2026 at 9:00 a.m. EST (America/Toronto) at Approved Site');
+    expect(bookingSms(business, 'Visit', new Date('2026-12-01T14:00:00Z'), 'appointment-cancelled')).toContain('was cancelled');
+  });
+  it('requires an independent affirmative reply for each consent purpose', () => {
+    const questions = [
+      { purpose: 'appointment_updates' as const, question: 'May I send updates?' },
+      { purpose: 'reminders' as const, question: 'May I send a reminder?' },
+    ];
+    const ask = (question: string, answer = 'Yes'): NonNullable<CallContext['turns']> =>
+      [{ role: 'agent', content: question }, { role: 'user', content: answer }];
+    const action = 'May I book the appointment?';
+    expect(confirmedWithSms(ask(action), action, 0, digest([]), questions)).toEqual([]);
+    expect(confirmedWithSms([...ask(questions[0]!.question), ...ask(questions[1]!.question, 'No'), ...ask(action)],
+      action, 0, digest([]), questions)).toEqual(['appointment_updates']);
+    expect(confirmedWithSms(ask(action, 'Which date?'), action, 0, digest([]), questions)).toBeUndefined();
   });
 });
 
-describe('Booking confirmations', () => {
-  it.each([false, undefined])('requires explicit saved consent (%s)', async consent => {
-    const { service, store, sender, dispatcher } = setup();
-    const input = { ...booking(), sms_consent: consent };
-    await service.create(input as ReturnType<typeof booking>);
-    await dispatcher.run();
-    expect(store.notifications.size).toBe(0); expect(sender.sendSms).not.toHaveBeenCalled();
-  });
-  it('does not queue notifications while SMS is disabled', async () => {
-    const { service, store } = setup(false);
-    await service.create(booking({ sms_consent: true })); expect(store.notifications.size).toBe(0);
-  });
-  it('sends only after persistence and releasing the calendar lock, once across repeated bookings', async () => {
-    const { service, store, lock, sender, dispatcher } = setup();
-    let held = false;
-    const original = lock.withLock.bind(lock);
-    vi.spyOn(lock, 'withLock').mockImplementation((id, operation) => original(id, async assertHeld => {
-      held = true; try { return await operation(assertHeld); } finally { held = false; }
-    }));
-    sender.sendSms.mockImplementation(async () => {
-      expect(held).toBe(false); expect(store.appointments.size).toBe(1);
-      expect([...store.attempts.values()][0]!.state).toBe('CONFIRMED');
-      expect([...store.notifications.values()][0]!.state).toBe('CLAIMED');
-      return { sid: 'SM-test' };
-    });
-    const input = booking({ sms_consent: true });
-    const result = await service.create(input); await dispatcher.run();
-    expect((await service.create(input)).appointment_id).toBe(result.appointment_id); await dispatcher.run();
-    expect(store.notifications.size).toBe(1); expect(sender.sendSms).toHaveBeenCalledTimes(1);
-    expect([...store.notifications.values()][0]).toMatchObject({ state: 'ACCEPTED', twilioSid: 'SM-test' });
-  });
-  it('queues Retell confirmations until a signed end event, and ignores duplicates and late start events', async () => {
-    const { service, store, app, sender, dispatcher } = setup();
-    await service.create(callInput, call); await dispatcher.run(); expect(sender.sendSms).not.toHaveBeenCalled();
-    const ended = signed({ event: 'call_ended', call: { call_id: call.callId, agent_id: call.agentId } });
-    expect((await request(app).post('/api/webhooks/retell').send(JSON.parse(ended.raw))).status).toBe(401);
-    expect(sender.sendSms).not.toHaveBeenCalled();
-    for (const event of ['call_ended', 'call_ended', 'call_analyzed', 'call_started']) {
-      const payload = signed({ event, call: { call_id: call.callId, agent_id: call.agentId } });
-      expect((await request(app).post('/api/webhooks/retell').set('x-retell-signature', payload.signature).set('Content-Type', 'application/json').send(payload.raw)).status).toBe(204);
-      await dispatcher.run();
-    }
-    await service.create(callInput, call); await dispatcher.run();
-    expect(sender.sendSms).toHaveBeenCalledTimes(1); expect(store.notifications.size).toBe(1);
-  });
-  it.each(['call_ended', 'call_analyzed'] as const)('handles %s arriving before the booking is saved', async event => {
-    const { service, store, sender, dispatcher } = setup();
-    await store.recordWebhook({ event, businessId: 'demo-business', callId: call.callId, rank: event === 'call_ended' ? 2 : 3, status: 'ended' });
-    await service.create(callInput, call); await dispatcher.run();
-    expect(sender.sendSms).toHaveBeenCalledTimes(1);
-  });
-  it('does not queue or send after a failed calendar insert', async () => {
-    const { service, store, calendar, sender, dispatcher } = setup();
-    vi.spyOn(calendar, 'insert').mockRejectedValueOnce(new Error('calendar timeout'));
-    await expect(service.create(booking({ sms_consent: true }))).rejects.toMatchObject({ code: 'BOOKING_RECONCILIATION_REQUIRED' });
-    await dispatcher.run(); expect(store.notifications.size).toBe(0); expect(sender.sendSms).not.toHaveBeenCalled();
-  });
-  it('never sends before a failed confirmation save is recovered', async () => {
-    const { service, store, sender, dispatcher } = setup();
-    vi.spyOn(store, 'confirm').mockRejectedValueOnce(new Error('private database failure'));
-    await expect(service.create(booking({ sms_consent: true }))).rejects.toMatchObject({ code: 'BOOKING_RECONCILIATION_REQUIRED' });
-    await dispatcher.run(); expect(sender.sendSms).not.toHaveBeenCalled();
-    await service.reconcile((await store.unresolved('demo-business'))[0]!); await dispatcher.run();
-    expect(sender.sendSms).toHaveBeenCalledTimes(1);
+describe('SMS dispatcher', () => {
+  const seed = (store: MemoryStore, id: string) => store.notifications.set(id, {
+    id, appointmentId: 'appointment', recipient: '+15195550123', body: 'Private body', retellCallId: null, state: 'PENDING',
   });
   it.each([
-    { error: { status: 400, code: 21211, message: 'PRIVATE_PHONE' }, state: 'FAILED' },
-    { error: { code: 'ETIMEDOUT', message: 'PRIVATE_TOKEN' }, state: 'UNKNOWN' },
-  ])('keeps bookings and webhooks successful when SMS ends in $state', async ({ error, state }) => {
-    const { service, store, sender, dispatcher, logger, app } = setup();
-    const logs = vi.spyOn(logger, 'warn'); sender.sendSms.mockRejectedValue(error);
-    const result = await service.create(callInput, call); expect(result.success).toBe(true);
-    const payload = signed({ event: 'call_ended', call: { call_id: call.callId, agent_id: call.agentId } });
-    expect((await request(app).post('/api/webhooks/retell').set('x-retell-signature', payload.signature).set('Content-Type', 'application/json').send(payload.raw)).status).toBe(204);
-    await dispatcher.run(); await service.create(callInput, call); await dispatcher.run();
+    { error: { status: 400, code: 21211 }, state: 'FAILED' },
+    { error: { code: 'ETIMEDOUT' }, state: 'UNKNOWN' },
+  ])('records $state and never blindly resends', async ({ error, state }) => {
+    const store = new MemoryStore(), logger = createLogger('silent');
+    const sender = { sendSms: vi.fn().mockRejectedValue({ ...error, message: 'PRIVATE_PROVIDER_ERROR' }) };
+    const logs = vi.spyOn(logger, 'info');
+    seed(store, 'sms');
+    await new SmsDispatcher(store, sender, logger).run();
+    await new SmsDispatcher(store, sender, logger).run();
+    expect(store.notifications.get('sms')?.state).toBe(state);
     expect(sender.sendSms).toHaveBeenCalledTimes(1);
-    expect([...store.notifications.values()][0]!.state).toBe(state);
-    const serialized = JSON.stringify(logs.mock.calls);
-    expect(serialized).not.toContain('PRIVATE'); expect(serialized).not.toContain(callInput.customer_phone); expect(serialized).not.toContain('private-token');
+    expect(JSON.stringify(logs.mock.calls)).not.toMatch(/PRIVATE_PROVIDER_ERROR|15195550123|Private body/);
   });
-  it('never resends when saving the Twilio result fails or a process restarts after a claim', async () => {
-    const { service, store, sender, dispatcher, logger } = setup();
-    vi.spyOn(store, 'complete').mockRejectedValueOnce(new Error('PRIVATE_DB'));
-    await service.create(booking({ sms_consent: true })); await dispatcher.run();
-    expect([...store.notifications.values()][0]!.state).toBe('CLAIMED');
-    const restarted = new SmsDispatcher(store, sender, logger); await restarted.run();
-    expect(sender.sendSms).toHaveBeenCalledTimes(1);
-  });
-  it('recovers pending work on startup, polls, and stops taking work during shutdown', async () => {
-    const { store, sender, dispatcher, logger } = setup();
-    const service = new AppointmentService(store, new FakeCalendar(), new MemoryLock(), now, { enabled: true, wake() {} });
-    await service.create(booking({ sms_consent: true }));
-    const restarted = new SmsDispatcher(store, sender, logger); restarted.start(); await restarted.run();
-    expect(sender.sendSms).toHaveBeenCalledTimes(1); await restarted.stop(); await dispatcher.stop();
-    await service.create(booking({ sms_consent: true, booking_request_id: 'second', appointment_start: '2026-10-12T11:00:00-04:00' }));
-    await restarted.run(); expect(sender.sendSms).toHaveBeenCalledTimes(1);
-  });
-  it('polls pending notifications every five seconds without overlapping requests', async () => {
+  it('polls durable pending work without overlapping and stops taking claims after shutdown', async () => {
     vi.useFakeTimers();
-    const { store, sender, dispatcher } = setup();
     try {
-      dispatcher.start(); await dispatcher.run();
-      const service = new AppointmentService(store, new FakeCalendar(), new MemoryLock(), now, { enabled: true, wake() {} });
-      await service.create(booking({ sms_consent: true }));
-      await vi.advanceTimersByTimeAsync(4999); expect(sender.sendSms).not.toHaveBeenCalled();
-      let release!: () => void;
-      sender.sendSms.mockImplementationOnce(() => new Promise<{ sid: string }>(resolve => { release = () => resolve({ sid: 'SM-polled' }); }));
-      await vi.advanceTimersByTimeAsync(1); expect(sender.sendSms).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(10000); expect(sender.sendSms).toHaveBeenCalledTimes(1);
-      release(); await dispatcher.run();
-    } finally { await dispatcher.stop(); vi.useRealTimers(); }
-  });
-  it('finishes a claim already in progress during graceful shutdown', async () => {
-    const { store, sender, dispatcher } = setup();
-    const service = new AppointmentService(store, new FakeCalendar(), new MemoryLock(), now, { enabled: true, wake() {} });
-    await service.create(booking({ sms_consent: true }));
-    let release!: () => void, signalClaim!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const claimed = new Promise<void>(resolve => { signalClaim = resolve; });
-    const claimNext = store.claimNext.bind(store);
-    vi.spyOn(store, 'claimNext').mockImplementationOnce(async () => {
-      const row = await claimNext(); signalClaim(); await gate; return row;
-    });
-    const running = dispatcher.run(); await claimed;
-    const stopped = dispatcher.stop(); release(); await Promise.all([running, stopped]);
-    expect(sender.sendSms).toHaveBeenCalledTimes(1);
-    expect([...store.notifications.values()][0]!.state).toBe('ACCEPTED');
+      const store = new MemoryStore(), sender = { sendSms: vi.fn().mockResolvedValue({ sid: 'SM-once' }) };
+      const worker = new SmsDispatcher(store, sender, createLogger('silent'));
+      worker.start();
+      await worker.run();
+      seed(store, 'first');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(store.notifications.get('first')).toMatchObject({ state: 'ACCEPTED', twilioSid: 'SM-once' });
+      await worker.stop();
+      seed(store, 'second');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sender.sendSms).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 });

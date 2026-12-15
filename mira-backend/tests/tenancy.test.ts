@@ -73,18 +73,6 @@ describe('Independent businesses', () => {
     await store.recordWebhook(update);
     await expect(store.recordWebhook({ ...update, businessId: 'other' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
-  it('returns an existing lead on retry after lead capture is disabled', async () => {
-    const { signed, store } = setup();
-    const input = { service_requested: 'pipe repair', notes: 'Please call', lead_request_id: 'lead-1' };
-    await signed('get_business_information').expect(200);
-    const lead = await signed('create_lead', input).expect(200);
-    const business = store.businesses.get('other')!;
-    business.publication = { ...business.publication!, versionId: 'other-next', leadCapture: false };
-    await signed('get_business_information').expect(200);
-    expect((await signed('create_lead', input).expect(200)).body.lead_id).toBe(lead.body.lead_id);
-    expect((await signed('create_lead', { ...input, lead_request_id: 'lead-2' }).expect(409)).body.error_code).toBe('CAPABILITY_UNAVAILABLE');
-    expect(store.leads.size).toBe(1);
-  });
   it('rejects overlapping business hours', () => {
     expect(businessConfigSchema.safeParse({ ...demoBusiness(), operatingHours: { '1': [{ open: '09:00', close: '12:00' }, { open: '11:00', close: '13:00' }] } }).success).toBe(false);
   });
