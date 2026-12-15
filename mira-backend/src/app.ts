@@ -23,8 +23,12 @@ import { OfficialGoogleOAuth, type GoogleOAuthProvider } from './integrations/go
 import { googleConnectionRoutes, googleCallbackQuery } from './integrations/google-calendar/oauth.routes.js';
 import { PricingRepository } from './modules/pricing/pricing.repository.js';
 import { PricingService } from './modules/pricing/pricing.service.js';
-export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications; db?: PrismaClient; googleOAuth?: GoogleOAuthProvider; privateCapture?: PrivateCapture; verificationSms?: SmsSender }
-export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications, db, googleOAuth, privateCapture, verificationSms }: AppDependencies) {
+import { NotificationRepository, optedOut, recipientResource } from './modules/notifications/notification.repository.js';
+import { latestConsent } from './modules/notifications/appointment-notifications.js';
+import { twilioSmsRoutes } from './integrations/twilio/sms.routes.js';
+import { followUpOperatorRoutes } from './modules/leads/followup.operator.js';
+export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications; db?: PrismaClient; googleOAuth?: GoogleOAuthProvider; privateCapture?: PrivateCapture; verificationSms?: SmsSender; twilioSms?: SmsSender }
+export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications, db, googleOAuth, privateCapture, verificationSms, twilioSms }: AppDependencies) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -45,8 +49,30 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
   });
   const bookingNotifications = env.SMS_ENABLED ? notifications : undefined;
   const pricing = db ? new PricingService(store, new PricingRepository(db, env.DATABASE_URL), lock, now, env.AREA_TOKEN_SECRET) : undefined;
+  const sender = env.TWILIO_PHONE_NUMBER;
+  const twilio = twilioSms ?? (sender && env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN ? new TwilioSmsSender(env) : undefined);
+  const notificationData = db && sender ? new NotificationRepository(db, {
+    lock, store, sender, fixturesAllowed: env.CONFIGURATION_ENVIRONMENT === 'sandbox', now,
+  }) : undefined;
+  const otp = verificationSms ?? (privateCapture && env.SMS_ENABLED ? twilio : undefined);
   const verification = db ? new AppointmentVerification(db, now, env.APPOINTMENT_OTP_SECRET,
-    verificationSms ?? (privateCapture && env.SMS_ENABLED ? new TwilioSmsSender(env) : undefined), privateCapture) : undefined;
+    otp, privateCapture, sender && notificationData ? (businessId, recipient, consentAt, send) =>
+      lock.withLock(recipientResource(sender, recipient), async assertHeld => {
+        const [suppression, withdrawal] = await Promise.all([
+          db.smsSenderSuppression.findUnique({ where: { sender_recipient: { sender, recipient } } }),
+          latestConsent(db, businessId, recipient, 'all'),
+        ]);
+        if (suppression?.blocked || (suppression && consentAt <= suppression.consentAfter) || withdrawal) return false;
+        assertHeld();
+        try {
+          const result = await send();
+          if (!optedOut(result.errorCode ? 'TWILIO_' + result.errorCode : undefined)) return !['failed', 'undelivered'].includes(result.status ?? '');
+        } catch (error) {
+          if (!optedOut('TWILIO_' + (error as { code?: unknown } | null)?.code)) throw error;
+        }
+        await notificationData.suppressSender(sender, recipient, now(), null);
+        return false;
+      }) : undefined) : undefined;
   app.use('/api/retell', retellRoutes(env, store, calendar,
     new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now, pricing, db, verification));
   app.post('/api/webhooks/retell', async (req, res) => {
@@ -56,9 +82,11 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
     catch { logger.error({ code: 'SMS_WAKE_FAILED' }, 'SMS dispatcher wake failed; pending notifications remain queued'); }
     res.status(204).end();
   });
+  if (notificationData) app.use('/api/webhooks/twilio', twilioSmsRoutes(env, notificationData, lock, twilio, now));
   if (db) {
     const connections = new GoogleConnectionService(db, lock, googleOAuth ?? new OfficialGoogleOAuth(env), env, now);
     app.use('/api/operator/businesses', operatorRoutes(env, store, db, lock));
+    app.use('/api/operator', followUpOperatorRoutes(env, store, db, lock, now));
     app.use('/api/businesses/:businessId/google-calendar', googleConnectionRoutes(env, store, connections));
     app.get('/api/oauth/google/callback', async (req, res) => {
       res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
