@@ -54,6 +54,8 @@ Provision tenants through the [operator API](docs/multi-tenancy.md). Use the [pr
 
 Booking, lead, and staff follow-up tools use exact prepared-action tokens. Appointment texts require an enabled tenant capability and explicit caller consent. Updates become eligible after signed call completion or the ten-minute fallback. Reminders follow the appointment revision and the approved lead time. See [notification behavior and recovery](src/modules/notifications/README.md).
 
+To enable private customer verification, set `APPOINTMENT_VERIFICATION_ORIGIN` to the public HTTPS backend origin without a trailing slash and `APPOINTMENT_OTP_SECRET` to a dedicated random secret of at least 32 characters. Use the same settings on every instance. Verification uses the existing `RETELL_API_KEY`, `SMS_ENABLED=true`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, and production `TWILIO_WEBHOOK_ORIGIN` configuration. Verification texts are sent during the call after separate consent. If a deployment interrupts submission, the challenge may expire before a text arrives. The agent uses staff assistance when verification cannot be completed. See [Retell setup](docs/retell-setup.md#shared-appointment-instructions).
+
 ## Booking and recovery
 
 A PostgreSQL session advisory lock serializes bookings per calendar. A durable booking attempt reserves the interval before the external insert. Stable request IDs, payload fingerprints, unique constraints, and deterministic Google event IDs make retries recoverable.

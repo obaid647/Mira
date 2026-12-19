@@ -169,7 +169,7 @@ The additive migration `202612050001_pricing` creates the four pricing tables. O
 
 ## Phase 4 — Complete appointment management
 
-**Implementation status.** The shared backend, migrations, signed tool contract and local acceptance tests are implemented. Ordinary Retell voice calls use staff verification because code capture can expose digits in call artifacts. Hosted Railway, Retell, Calendar and Twilio acceptance remains open. [Phase 4 testing and operator guide](phase-4-testing.md)
+**Implementation status.** The shared backend, migrations, signed tool contract and local acceptance tests are implemented. Phase 6 upgrades the verification flow to a private SMS confirmation page. Hosted Railway, Retell, Calendar and Twilio acceptance remains open. [Booking recovery](booking-recovery.md)
 
 **Local validation.** `npm test` passed 214 tests. `npm run test:database` passed 44 tests on disposable PostgreSQL, including a populated Phase 3 upgrade, signed calls for two industries, tenant isolation, and calendar write recovery. The build, TypeScript check, Prisma validation and Retell schema generation passed.
 
@@ -192,7 +192,7 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 ### 4.3 Existing appointment verification and lookup
 
-- [x] Implement `start_appointment_verification`, `verify_appointment_customer`, `lookup_appointment`. Require consent for one-time verification SMS to matching on-file number, neutral response to prevent enumeration, hashed codes, expiry, limits per tenant/call/number, short-lived authorization scoped to verified customer/call. Never trust caller ID alone. Avoid storing OTP in transcripts/logs; if Retell privacy cannot be configured safely, use staff verification instead.
+- [x] Implement `start_appointment_verification`, `verify_appointment_customer`, and `lookup_appointment`. Require consent for a one-time verification SMS to a matching on-file number, a neutral response, expiry, limits per tenant/call/number, and short-lived authorization scoped to the verified tenant and call. The caller proves possession in the private browser flow and can request staff assistance.
 - [x] Return minimal authorized appointment details; never disclose other customers' records.
 
 ### 4.4 Reschedule and cancel
@@ -234,13 +234,17 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 Use `Cambridge_Painting_Retell_Agent.json` as a requirements reference for a single reusable Retell agent template, not a verified deployable export or a business-specific production flow.
 
+- [x] Normalize Canadian coverage and verify that an equivalent province name or code works across area verification, estimates, and appointment eligibility.
+- [x] Enable private consented SMS links for existing customer verification. Exercise appointment creation, changes, recovery, and cross-tenant denial through the signed contract with disposable PostgreSQL and mocked providers.
+- [x] Profile all 21 endpoints locally and remove redundant call-context writes, number routing loads, and the duplicate Calendar conflict query on creation. [Local measurements](end-to-end.md#phase-6-retell-tool-timing)
+- [ ] Verify link receipt and browser confirmation on a real inbound staging call, then confirm creation, reschedule, cancellation, and staff fallback using a dedicated test Calendar and Twilio sender.
 - [ ] Create or replace an unpublished test agent from the shared template; retire disposable demo agents as needed. Confirm the workspace supports the draft node types/models/settings and let Retell assign actual IDs.
 - [ ] Replace all proposed painting tool URLs with canonical `/api/retell/` URLs and regenerate argument schemas from backend. Inject business display name, greeting, locale, timezone, enabled capabilities and approved routing during provisioning; resolve identity server-side. Configure dedicated tools key, correct agent ID and inbound test number. Keep secrets outside source control; rotate any genuinely exposed credential.
 - [ ] Add mandatory startup business-information call before other tools; verify its success. Keep fixed tenant context throughout the call.
 - [ ] Keep flexible subagents for customer assistance, project discovery, estimates, existing appointments and staff follow-up. Use dedicated function nodes for mutations and deterministic result routing. Use prepared-action tokens; reset them on corrected details or intent changes. Do not enable global Flex Mode without testing.
 - [ ] Tune speech while waiting: short relevant acknowledgment, no repeated filler or premature outcomes. Ask only missing questions, allow interruptions, corrections and multiple requests. Do not pressure bookings. Test colloquial voice and interruption handling.
 - [ ] Handle all tool statuses including no slots, missing knowledge, ambiguous services, manual quote, unknown action outcome and outages. Use `get_action_status` before retrying uncertain mutations.
-- [ ] Attach matching approved KB only after indexing. Replace fictional transfer number with approved E.164 number, verify marketing email and transfer availability. Review recording notice, retention and PII settings (draft stores everything; contact memory off). Keep OTP exposure minimized and do not enable unsafe verification.
+- [ ] Attach matching approved KB only after indexing. Replace fictional transfer number with approved E.164 number, verify marketing email and transfer availability. Review recording notice, retention and PII settings (draft stores everything; contact memory off). Exercise the private confirmation and staff fallback on the staging agent.
 - [ ] Test each tool individually, then run simulated calls and staging phone calls. Deploy features incrementally as backend support becomes available; disabled tools must not be callable or promised.
 
 **Done when:** conversation sounds natural and every business claim or mutation is backed by the correct tool result. All 21 contract endpoints are implemented and tested or explicitly disabled with safe staff fallback; no unsupported tool can be reached in the pilot flow.
@@ -258,7 +262,7 @@ Use `Cambridge_Painting_Retell_Agent.json` as a requirements reference for a sin
 | get_pricing_requirements | New versioned requirements | 3 |
 | calculate_estimate | New decimal engine and records | 3 |
 | check_availability | Adapt existing; types, earliest/range, slot IDs | 4 |
-| start_appointment_verification | New consent/OTP challenge | 4 |
+| start_appointment_verification | Consented private SMS link challenge | 4, 6 |
 | verify_appointment_customer | New scoped authorization | 4 |
 | lookup_appointment | New verified lookup | 4 |
 | prepare_action | New common mutation preparation | 4 |
