@@ -1,7 +1,6 @@
-import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { PrismaClient } from '../../generated/prisma/client.js';
 import type { CallContext } from '../../types/domain.js';
-import type { SmsSender } from '../../integrations/twilio/sms.service.js';
 import type { Outcome } from './workflow.schema.js';
 
 type Turns = NonNullable<CallContext['turns']>;
@@ -14,86 +13,115 @@ export function confirmed(turns: Turns | undefined, question: string, count: num
     && answer.role === 'user' && !/[?\u2026]/.test(answer.content) && /^(yes|yes please|yes i confirm|i confirm|please confirm)$/.test(canonicalSpeech(answer.content));
 }
 
-// Implementations must obtain the code outside the agent transcript, tools and recordings.
-// The deployed Retell integration has no qualifying capture channel.
-export interface PrivateCapture {
-  readCode(callId: string, challengeId: string): Promise<string | undefined>;
-}
+export const appointmentVerificationPath = '/appointment-verification';
+const linkLifetimeMs = 5 * 60_000;
+const grantLifetimeMs = 10 * 60_000;
+const linkPrefix = 'link:';
+const pendingPrefix = 'pending:';
+type LinkConfiguration = {
+  secret: string;
+  origin: string;
+  send(businessId: string, recipient: string, consentAt: Date, body: string): Promise<boolean>;
+  reportFailure(): void;
+};
+
 export class AppointmentVerification {
-  constructor(private db: PrismaClient, private now: () => Date, private secret?: string,
-    private sender?: SmsSender, private capture?: PrivateCapture,
-    private dispatch?: (businessId: string, recipient: string, consentAt: Date,
-      send: () => ReturnType<SmsSender['sendSms']>) => Promise<boolean>) { }
-  private mac(parts: string[]) { return createHmac('sha256', this.secret!).update(JSON.stringify(parts)).digest('hex'); }
+  constructor(private db: PrismaClient, private now: () => Date, private configuration?: LinkConfiguration) { }
+  get available() { return !!this.configuration; }
+  private mac(parts: string[]) { return createHmac('sha256', this.configuration!.secret).update(JSON.stringify(parts)).digest('hex'); }
+
   async start(businessId: string, callLogId: string, phone: string, context: CallContext): Promise<Outcome> {
-    if (!this.capture || !this.sender || !this.secret) return { status: 'staff_review_required' };
+    if (!this.configuration) return { status: 'staff_review_required' };
     const turns = context.turns;
     const question = 'May I send a verification text to the number ending in ' + phone.slice(-4) + '?';
     if (!turns || turns.length < 2 || !confirmed(turns, question, turns.length - 2, digest(turns.slice(0, -2)))) return { status: 'missing_information', reason: question };
     const now = this.now(), phoneDigest = this.mac(['phone', businessId, phone]);
+    const consentDigest = this.mac(['link-consent', businessId, callLogId, phoneDigest, digest(turns)]);
+    const prior = await this.db.appointmentVerification.findFirst({
+      where: { businessId, callLogId, phoneDigest, consentDigest }, select: { id: true },
+    });
+    if (prior) return { status: 'verification_started', challenge_id: prior.id };
+
     const base = { businessId, createdAt: { gt: new Date(+now - 3600000) } };
     const recent = { businessId, OR: [{ callLogId }, { phoneDigest }], createdAt: { gt: new Date(+now - 60000) } };
-    const limited = await this.db.appointmentVerification.findFirst({ where: recent })
+    const limited = await this.db.appointmentVerification.findFirst({ where: recent, select: { id: true } })
       || await this.db.appointmentVerification.count({ where: { ...base, callLogId } }) >= 5
       || await this.db.appointmentVerification.count({ where: { ...base, phoneDigest } }) >= 5
       || await this.db.appointmentVerification.count({ where: base }) >= 100;
     const id = randomUUID(), neutral = { status: 'verification_started' as const, challenge_id: id };
     if (limited) return neutral;
-    const customer = await this.db.customer.findUnique({ where: { businessId_phoneNumber: { businessId, phoneNumber: phone } } });
-    const code = randomInt(0, 1000000).toString().padStart(6, '0');
+    const customer = await this.db.customer.findUnique({
+      where: { businessId_phoneNumber: { businessId, phoneNumber: phone } }, select: { id: true, phoneNumber: true },
+    });
+    const token = randomBytes(32).toString('base64url');
+    const linkDigest = this.mac(['appointment-link', businessId, callLogId, id, token]);
     await this.db.$transaction([
       this.db.appointmentVerification.updateMany({ where: { businessId, OR: [{ callLogId }, { phoneDigest }] }, data: { codeDigest: null } }),
       this.db.appointmentVerification.updateMany({ where: { businessId, callLogId }, data: { authorization: null, authorizedUntil: null } }),
       this.db.appointmentVerification.create({
         data: {
-          id,
-          businessId,
-          callLogId,
-          phoneDigest,
-          consentDigest: digest([id, phoneDigest, turns.slice(-2)]),
-          customerId: customer?.id,
-          codeDigest: this.mac([id, 'sending', code]),
-          createdAt: now,
-          expiresAt: new Date(+now + 300000)
+          id, businessId, callLogId, phoneDigest, consentDigest, customerId: customer?.id,
+          codeDigest: customer ? pendingPrefix + linkDigest : null,
+          createdAt: now, expiresAt: new Date(+now + linkLifetimeMs),
         }
       }),
     ]);
-    // Return independently of provider latency. A crash before submission leaves an unusable challenge.
-    if (customer) void this.deliver(id, businessId, customer.phoneNumber, code, now);
+    // Dispatch outside the tool response. An interrupted submission leaves an inactive link.
+    if (customer) {
+      const url = new URL(appointmentVerificationPath, this.configuration.origin);
+      url.hash = id + '.' + token;
+      void this.deliver(id, businessId, callLogId, customer.phoneNumber, url.href, linkDigest, now);
+    }
     return neutral;
   }
-  private async deliver(id: string, businessId: string, phone: string, code: string, consentAt: Date) {
+
+  private async deliver(id: string, businessId: string, callLogId: string, phone: string, link: string, linkDigest: string, consentAt: Date) {
     try {
-      const send = () => this.sender!.sendSms({ to: phone, body: 'Your appointment verification code is ' + code + '. It expires in five minutes.' });
-      if (this.dispatch) {
-        if (!await this.dispatch(businessId, phone, consentAt, send)) return;
-      } else await send();
+      const accepted = await this.configuration!.send(businessId, phone, consentAt,
+        `Confirm appointment verification for your current call. Link expires in 5 minutes. ${link}`);
+      if (!accepted) return;
       await this.db.appointmentVerification.updateMany({
-        where: { id, businessId, codeDigest: this.mac([id, 'sending', code]), expiresAt: { gt: this.now() } },
-        data: { codeDigest: this.mac([id, code]) }
+        where: { id, businessId, callLogId, codeDigest: pendingPrefix + linkDigest, expiresAt: { gt: this.now() } },
+        data: { codeDigest: linkPrefix + linkDigest },
       });
-    } catch { /* Only a confirmed delivery submission activates the verifier. */ }
+    } catch { this.configuration!.reportFailure(); }
   }
-  async verify(businessId: string, callLogId: string, callId: string, id: string): Promise<Outcome> {
-    if (!this.capture || !this.secret) return { status: 'staff_review_required' };
-    const row = await this.db.appointmentVerification.findFirst({ where: { id, businessId, callLogId } });
-    const invalid = { status: 'invalid_verification' as const };
-    if (!row?.codeDigest || row.expiresAt <= this.now() || row.attempts >= 5) return invalid;
-    const code = await this.capture.readCode(callId, id);
-    const correct = !!code && /^\d{6}$/.test(code) && timingSafeEqual(Buffer.from(row.codeDigest, 'hex'), Buffer.from(this.mac([id, code]), 'hex'));
-    const authorization = randomUUID(), until = new Date(+this.now() + 600000);
-    const valid = correct && !!row.customerId;
+
+  async complete(id: string, token: string) {
+    if (!this.configuration) return false;
+    const now = this.now();
+    const eligible = { id, customerId: { not: null }, call: { lifecycleRank: { lt: 2 } }, expiresAt: { gt: now } };
+    const row = await this.db.appointmentVerification.findFirst({
+      where: { ...eligible, codeDigest: { startsWith: linkPrefix }, attempts: { lt: 5 } },
+      select: { businessId: true, callLogId: true, codeDigest: true, attempts: true },
+    });
+    if (!row?.codeDigest) return false;
+    const expected = Buffer.from(this.mac(['appointment-link', row.businessId, row.callLogId, id, token]), 'hex');
+    const actual = Buffer.from(row.codeDigest.slice(linkPrefix.length), 'hex');
+    const valid = actual.length === expected.length && timingSafeEqual(actual, expected);
+    const confirmedAt = this.now();
     const saved = await this.db.appointmentVerification.updateMany({
       where: {
-        id, businessId, callLogId, attempts: row.attempts, codeDigest: row.codeDigest,
-        expiresAt: { gt: this.now() }
+        ...eligible, businessId: row.businessId, callLogId: row.callLogId,
+        attempts: { lt: 5 }, codeDigest: row.codeDigest, expiresAt: { gt: confirmedAt },
       },
-      data: {
-        attempts: { increment: 1 },
-        ...(valid ? { codeDigest: null, authorization, authorizedUntil: until, scopes: ['lookup', 'create', 'reschedule', 'cancel'] } : {})
-      }
+      data: valid ? {
+        codeDigest: null, authorization: randomUUID(), authorizedUntil: new Date(+confirmedAt + grantLifetimeMs),
+        scopes: ['lookup', 'create', 'reschedule', 'cancel'],
+      } : { attempts: { increment: 1 } },
     });
-    return saved.count === 1 && valid ? { status: 'verified', authorization, expires_at: until.toISOString() } : invalid;
+    return valid && saved.count === 1;
+  }
+
+  async verify(businessId: string, callLogId: string, id: string): Promise<Outcome> {
+    if (!this.configuration) return { status: 'staff_review_required' };
+    const row = await this.db.appointmentVerification.findFirst({
+      where: { id, businessId, callLogId, customerId: { not: null }, authorizedUntil: { gt: this.now() },
+        authorization: { not: null }, call: { lifecycleRank: { lt: 2 } } },
+      select: { authorization: true, authorizedUntil: true },
+    });
+    if (!row?.authorization || !row.authorizedUntil) return { status: 'invalid_verification' };
+    return { status: 'verified', authorization: row.authorization, expires_at: row.authorizedUntil.toISOString() };
   }
 }
 

@@ -15,11 +15,12 @@ try {
   const db = createDatabase(env);
   const lock = new PostgresBookingLock(db.lockPool, env.BOOKING_LOCK_WAIT_MS);
   const store = createStore(db.prisma);
-  const notifications = env.SMS_ENABLED ? new SmsDispatcher(new NotificationRepository(db.prisma, {
+  const twilioSms = env.SMS_ENABLED ? new TwilioSmsSender(env) : undefined;
+  const notifications = twilioSms ? new SmsDispatcher(new NotificationRepository(db.prisma, {
     lock, store, sender: env.TWILIO_PHONE_NUMBER!, fixturesAllowed: env.CONFIGURATION_ENVIRONMENT === 'sandbox',
-  }), new TwilioSmsSender(env), logger) : undefined;
+  }), twilioSms, logger) : undefined;
   db.lockPool.on('error', () => logger.error({ code: 'DATABASE_UNAVAILABLE' }, 'Idle booking connection failed'));
-  const app = createApp({ env, logger, notifications, db: db.prisma, store, calendar: new GoogleCalendar(new DatabaseCalendarCredentials(env, db.prisma), env.CALENDAR_TIMEOUT_MS), lock });
+  const app = createApp({ env, logger, notifications, twilioSms, db: db.prisma, store, calendar: new GoogleCalendar(new DatabaseCalendarCredentials(env, db.prisma), env.CALENDAR_TIMEOUT_MS), lock });
   const server = app.listen(env.PORT, '0.0.0.0', () => {
     logger.info({ port: env.PORT }, 'Mira backend listening');
     notifications?.start();

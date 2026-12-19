@@ -19,7 +19,7 @@ export async function requireBusiness(store: Store, id: string): Promise<Busines
   return business;
 }
 export async function businessInformation(store: Store, b: Business, now: () => Date, areaSecret?: string, pricingInstalled = false,
-  smsEnabled = false, testedTransfer = false) {
+  smsEnabled = false, testedTransfer = false, customerVerification = false) {
   const publication = requirePublication(b);
   const localTime = DateTime.fromJSDate(now(), { zone: b.timezone });
   const areaAvailable = areaCheckAvailable(b, areaSecret);
@@ -41,7 +41,7 @@ export async function businessInformation(store: Store, b: Business, now: () => 
       direct_booking: bookableTypes.some(t=>t.purpose==='direct'),
       lead_capture: publication.leadCapture,
       estimates: pricingInstalled && estimatesAvailable(b, services, localTime.toISODate()!, areaAvailable),
-      knowledge_search: knowledgeSearch, customer_verification: false, transfer: testedTransfer,
+      knowledge_search: knowledgeSearch, customer_verification: customerVerification, transfer: testedTransfer,
       sms_updates: smsEnabled && communications?.smsUpdates === true, reminders: smsEnabled && communications?.reminders === true,
       staff_followup: communications?.staffFollowUp === true, marketing_redirection: communications?.marketingRedirection === true,
       service_area_check: areaAvailable,

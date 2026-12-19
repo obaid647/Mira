@@ -6,7 +6,8 @@ import type { Logger } from 'pino';
 import type { Env } from './config/env.js';
 import type { BookingLock, Store } from './types/domain.js';
 import type { Calendar } from './integrations/google-calendar/calendar.types.js';
-import { AppointmentVerification, type PrivateCapture } from './modules/appointments/verification.js';
+import { AppointmentVerification, appointmentVerificationPath } from './modules/appointments/verification.js';
+import { appointmentVerificationRoutes } from './modules/appointments/verification.routes.js';
 import { TwilioSmsSender, type SmsSender } from './integrations/twilio/sms.service.js';
 import { AppointmentService } from './modules/appointments/appointment.service.js';
 import { retellRoutes } from './integrations/retell/retell.routes.js';
@@ -27,8 +28,8 @@ import { NotificationRepository, optedOut, recipientResource } from './modules/n
 import { latestConsent } from './modules/notifications/appointment-notifications.js';
 import { twilioSmsRoutes } from './integrations/twilio/sms.routes.js';
 import { followUpOperatorRoutes } from './modules/leads/followup.operator.js';
-export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications; db?: PrismaClient; googleOAuth?: GoogleOAuthProvider; privateCapture?: PrivateCapture; verificationSms?: SmsSender; twilioSms?: SmsSender }
-export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications, db, googleOAuth, privateCapture, verificationSms, twilioSms }: AppDependencies) {
+export interface AppDependencies { env: Env; store: Store; calendar: Calendar; lock: BookingLock; logger: Logger; now?: () => Date; notifications?: BookingNotifications; db?: PrismaClient; googleOAuth?: GoogleOAuthProvider; twilioSms?: SmsSender }
+export function createApp({ env, store, calendar, lock, logger, now = () => new Date(), notifications, db, googleOAuth, twilioSms }: AppDependencies) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -40,13 +41,6 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
     next();
   });
   app.use(helmet());
-  app.use(cors({ origin: env.CORS_ORIGINS, credentials: false }));
-  app.use(express.json({ limit: '1mb', verify: (req, _res, buffer) => { (req as RawRequest).rawBody = Buffer.from(buffer); } }));
-  app.get('/health', (_req, res) => res.json({ success: true, status: 'ok' }));
-  app.get('/ready', async (_req, res) => {
-    try { await store.ping(); } catch { throw new AppError('DATABASE_UNAVAILABLE', 'The database is unavailable.', 503); }
-    res.json({ success: true, status: 'ready' });
-  });
   const bookingNotifications = env.SMS_ENABLED ? notifications : undefined;
   const pricing = db ? new PricingService(store, new PricingRepository(db, env.DATABASE_URL), lock, now, env.AREA_TOKEN_SECRET) : undefined;
   const sender = env.TWILIO_PHONE_NUMBER;
@@ -54,10 +48,13 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
   const notificationData = db && sender ? new NotificationRepository(db, {
     lock, store, sender, fixturesAllowed: env.CONFIGURATION_ENVIRONMENT === 'sandbox', now,
   }) : undefined;
-  const otp = verificationSms ?? (privateCapture && env.SMS_ENABLED ? twilio : undefined);
-  const verification = db ? new AppointmentVerification(db, now, env.APPOINTMENT_OTP_SECRET,
-    otp, privateCapture, sender && notificationData ? (businessId, recipient, consentAt, send) =>
-      lock.withLock(recipientResource(sender, recipient), async assertHeld => {
+  const verification = db ? new AppointmentVerification(db, now,
+    env.SMS_ENABLED && env.RETELL_API_KEY && env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN
+      && sender && twilio && notificationData && env.APPOINTMENT_VERIFICATION_ORIGIN && env.APPOINTMENT_OTP_SECRET ? {
+      secret: env.APPOINTMENT_OTP_SECRET,
+      origin: env.APPOINTMENT_VERIFICATION_ORIGIN,
+      reportFailure: () => logger.warn({ code: 'VERIFICATION_SMS_FAILED' }, 'Appointment verification submission failed'),
+      send: (businessId, recipient, consentAt, body) => lock.withLock(recipientResource(sender, recipient), async assertHeld => {
         const [suppression, withdrawal] = await Promise.all([
           db.smsSenderSuppression.findUnique({ where: { sender_recipient: { sender, recipient } } }),
           latestConsent(db, businessId, recipient, 'all'),
@@ -65,14 +62,25 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
         if (suppression?.blocked || (suppression && consentAt <= suppression.consentAfter) || withdrawal) return false;
         assertHeld();
         try {
-          const result = await send();
-          if (!optedOut(result.errorCode ? 'TWILIO_' + result.errorCode : undefined)) return !['failed', 'undelivered'].includes(result.status ?? '');
+          const result = await twilio.sendSms({ to: recipient, body });
+          if (!optedOut(result.errorCode ? 'TWILIO_' + result.errorCode : undefined)) {
+            return ['queued', 'accepted', 'sending', 'sent', 'delivered'].includes(result.status ?? '');
+          }
         } catch (error) {
           if (!optedOut('TWILIO_' + (error as { code?: unknown } | null)?.code)) throw error;
         }
         await notificationData.suppressSender(sender, recipient, now(), null);
         return false;
-      }) : undefined) : undefined;
+      }),
+    } : undefined) : undefined;
+  if (verification?.available) app.use(appointmentVerificationPath, appointmentVerificationRoutes(verification));
+  app.use(cors({ origin: env.CORS_ORIGINS, credentials: false }));
+  app.use(express.json({ limit: '1mb', verify: (req, _res, buffer) => { (req as RawRequest).rawBody = Buffer.from(buffer); } }));
+  app.get('/health', (_req, res) => res.json({ success: true, status: 'ok' }));
+  app.get('/ready', async (_req, res) => {
+    try { await store.ping(); } catch { throw new AppError('DATABASE_UNAVAILABLE', 'The database is unavailable.', 503); }
+    res.json({ success: true, status: 'ready' });
+  });
   app.use('/api/retell', retellRoutes(env, store, calendar,
     new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now, pricing, db, verification));
   app.post('/api/webhooks/retell', async (req, res) => {

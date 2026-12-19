@@ -9,11 +9,12 @@ import { secretHash } from '../src/middleware/auth.js';
 import { PostgresBookingLock } from '../src/modules/appointments/booking-lock.js';
 import { ConfigurationService } from '../src/modules/configuration/configuration.service.js';
 import pino from 'pino';
-import { NotificationRepository } from '../src/modules/notifications/notification.repository.js';
+import { NotificationRepository, recipientResource } from '../src/modules/notifications/notification.repository.js';
 import { SmsDispatcher } from '../src/modules/notifications/notification.service.js';
 import { FakeCalendar, now, signedTool, testEnv } from './helpers.js';
 import { fixtureRows, makeWorkbook } from './fixtures/configuration.js';
 import type { CallContext } from '../src/types/domain.js';
+import { appointmentVerificationPath } from '../src/modules/appointments/verification.js';
 
 type Db = ReturnType<typeof createDatabase>;
 type Turns = NonNullable<CallContext['turns']>;
@@ -25,7 +26,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
   let inboundSequence = 0;
   type Prepared = { action_token: string; question: string; sms_questions?: { question: string; purpose: string }[] };
   async function fixture(industry: 'painting' | 'bicycle' = 'bicycle', options: {
-    private?: boolean, changes?: boolean, extraType?: boolean, estimate?: boolean, communications?: Record<string, string>,
+    private?: boolean, changes?: boolean, extraType?: boolean, estimate?: boolean, area?: boolean, communications?: Record<string, string>,
   } = {}) {
     const [db, peer] = databases();
     const id: string = randomUUID();
@@ -37,28 +38,25 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const sender = { sendSms: vi.fn(async (_input: { to: string, body: string, submissionId?: string }) => ({
       sid: 'SM' + randomUUID().replaceAll('-', ''), status: 'queued',
     })), readMessage: vi.fn(async (sid: string) => providerMessages.get(sid)!) };
-    const capture = { code: '', readCode: vi.fn(async () => capture.code) };
     const env = {
       ...testEnv(),
       SMS_ENABLED: true,
-      ...(options.communications ? { TWILIO_PHONE_NUMBER: platformSender, TWILIO_ACCOUNT_SID: 'AC' + '1'.repeat(32),
+      ...(options.communications || options.private ? { TWILIO_PHONE_NUMBER: platformSender, TWILIO_ACCOUNT_SID: 'AC' + '1'.repeat(32),
         TWILIO_AUTH_TOKEN: 'signed-fixture-only', TWILIO_WEBHOOK_ORIGIN: 'https://staging.example.test' } : {}),
       AREA_TOKEN_SECRET: 'test-area-secret-at-least-thirty-two-chars',
       APPOINTMENT_OTP_SECRET: 'test-otp-secret-at-least-thirty-two-chars'
     };
     const store = createStore(db.prisma);
-    const launch = (connection: Db, privateCapture = options.private) => createApp({
+    const launch = (connection: Db, verificationEnabled = options.private) => createApp({
       db: connection.prisma,
       store: connection === db ? store : createStore(connection.prisma),
-      env,
+      env: { ...env, APPOINTMENT_VERIFICATION_ORIGIN: verificationEnabled ? 'https://staging.example.test' : undefined },
       calendar,
       lock: new PostgresBookingLock(connection.lockPool, 5000),
       logger,
       now: () => clock.time,
       notifications: { wake: () => { } },
-      verificationSms: sender,
       twilioSms: sender,
-      privateCapture: privateCapture ? capture : undefined
     });
     const app = launch(db), otherApp = launch(peer);
     const inbound = '+1519555' + String(2000 + ++inboundSequence);
@@ -74,6 +72,10 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       rows['Business Info'] = rows['Business Info']!.filter(([key]) => key !== 'knowledge_version');
       for (const [key, value] of Object.entries(options.communications ?? {})) {
         rows['Business Info'] = [...rows['Business Info']!.filter(([field]) => field !== key), [key, value]];
+      }
+      if (options.area) {
+        rows['Business Info']!.push(['service_area_check_enabled', 'true']);
+        rows['Service Areas']!.push(['GROUND', 'CA', 'ON', 'Cambridge', 'N1R', 'true', 'S001']);
       }
       const types = rows.Appointments!;
       types[0]!.push('cancel_allowed', 'reschedule_allowed', 'estimate_required');
@@ -133,16 +135,26 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       expect(result.status).toBe('confirmed');
       return result;
     };
-    const start = (number = phone, call = id) => send('start_appointment_verification', { phone: number }, affirmative('May I send a verification text to the number ending in ' + number.slice(-4) + '?'), call);
-    const verify = async (call = id, number = phone) => {
-      const before = sender.sendSms.mock.calls.length;
-      const challenge = (await start(number, call).expect(200)).body.challenge_id;
+    let consentSequence = 0;
+    const start = (number = phone, call = id, consent = ++consentSequence) => send('start_appointment_verification', { phone: number }, [
+      { role: 'user', content: `Verification request ${consent}` },
+      ...affirmative('May I send a verification text to the number ending in ' + number.slice(-4) + '?'),
+    ], call);
+    const smsLink = (message = sender.sendSms.mock.calls.at(-1)![0].body) => new URL(message.match(/https:\/\/\S+/)![0]);
+    const confirmLink = (link: URL, server = app) => {
+      const [challenge_id, token] = link.hash.slice(1).split('.');
+      return request(server).post(link.pathname).send({ challenge_id, token });
+    };
+    const waitForLink = async (challenge: string) => {
       await vi.waitFor(async () => {
-        expect(sender.sendSms.mock.calls.length).toBeGreaterThan(before);
         const row = await db.prisma.appointmentVerification.findUniqueOrThrow({ where: { id: challenge } });
-        expect(row.codeDigest).not.toBeNull();
-      });
-      capture.code = sender.sendSms.mock.calls.at(-1)![0].body.match(/\b\d{6}\b/)![0];
+        expect(row.codeDigest).toMatch(/^link:[a-f0-9]{64}$/);
+      }, { timeout: 5000 });
+      return smsLink();
+    };
+    const verify = async (call = id, number = phone) => {
+      const challenge = (await start(number, call).expect(200)).body.challenge_id;
+      await confirmLink(await waitForLink(challenge)).expect(200);
       const r = await send('verify_appointment_customer', { challenge_id: challenge }, [], call).expect(200);
       expect(r.body.status).toBe('verified');
       return r.body.authorization as string;
@@ -158,7 +170,9 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       clock,
       calendar,
       sender,
-      capture,
+      smsLink,
+      confirmLink,
+      waitForLink,
       repository,
       worker,
       twilioPost,
@@ -190,10 +204,14 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const p = (await a.prepare(slotA, { request_id: 'same' })).body, q = (await b.prepare(optionsB.available_slots[0].slot_id, { request_id: 'same' })).body;
     expect((await b.execute('create_appointment', p)).body.status).toBe('stale_action');
     expect((await a.execute('cancel_appointment', p)).body.status).toBe('stale_action');
+    const createConflictCheck = vi.spyOn(a.calendar, 'busy');
     const x = (await a.execute('create_appointment', p)).body, y = (await b.execute('create_appointment', q)).body;
     expect(x.status).toBe('confirmed');
     expect(y.status).toBe('confirmed');
+    expect(createConflictCheck).toHaveBeenCalledTimes(1);
     const authA = await a.verify(), authB = await b.verify();
+    const foreignChallenge = a.smsLink().hash.slice(1).split('.')[0];
+    expect((await b.send('verify_appointment_customer', { challenge_id: foreignChallenge })).body.status).toBe('invalid_verification');
     expect((await b.send('lookup_appointment', { authorization: authA })).body.status).toBe('verification_required');
     expect((await b.send('lookup_appointment', { authorization: authB })).body.appointments.map((v: { appointment_id: string }) => v.appointment_id)).toEqual([y.appointment_id]);
     expect((await b.send('prepare_action', { action: 'CANCEL_APPOINTMENT', appointment_id: x.appointment_id, authorization: authB, request_id: 'foreign' })).body.status).toBe('verification_required');
@@ -267,55 +285,132 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(await h.db.prisma.smsNotification.count({ where: { businessId: h.id, state: 'PENDING', eventKey: 'booking-confirmation' } })).toBe(1);
     expect(await h.db.prisma.appointmentChange.count({ where: { businessId: h.id } })).toBe(1);
   });
-  it('requires private verification capture and consent, limits challenges and binds single-use authorizations', async () => {
+  it('requires consent and a private, single-use SMS link, then retrieves the same call-bound authorization on retry', async () => {
     const h = await fixture('bicycle', { private: true });
     await h.book();
     const foreign = 'different-call';
     await h.send('get_business_information', {}, [], foreign);
+    expect((await h.send('get_business_information')).body.capabilities.customer_verification).toBe(true);
     expect((await h.send('start_appointment_verification', { phone })).body.status).toBe('missing_information');
     const publicApp = h.launch(h.db, false);
+    expect((await h.send('get_business_information', {}, [], h.id, publicApp)).body.capabilities.customer_verification).toBe(false);
     expect((await h.send('start_appointment_verification', { phone }, [], h.id, publicApp)).body.status).toBe('staff_review_required');
+    await request(publicApp).get(appointmentVerificationPath).expect(404);
     expect(h.sender.sendSms).not.toHaveBeenCalled();
     const unknown = (await h.start(otherPhone)).body;
     expect(unknown.status).toBe('verification_started');
     expect(h.sender.sendSms).not.toHaveBeenCalled();
     h.clock.time = new Date(+h.clock.time + 61000);
-    const c = (await h.start()).body;
+    const c = (await h.start(phone, h.id, 10)).body;
     expect(c.status).toBe(unknown.status);
-    expect((await h.start()).body.status).toBe(unknown.status);
+    expect((await h.start(phone, h.id, 10)).body).toEqual(c);
+    expect((await h.start()).body).toMatchObject({ status: 'verification_started', challenge_id: expect.not.stringMatching(c.challenge_id) });
+    const link = await h.waitForLink(c.challenge_id);
     expect(h.sender.sendSms).toHaveBeenCalledTimes(1);
-    const code = h.sender.sendSms.mock.calls[0]![0].body.match(/\b\d{6}\b/)![0];
+    expect(h.sender.sendSms.mock.calls[0]![0].to).toBe(phone);
+    expect(link.href).toMatch(new RegExp('^https://staging\\.example\\.test' + appointmentVerificationPath + '#'));
+    const token = link.hash.split('.')[1]!;
     const saved = await h.db.prisma.appointmentVerification.findUniqueOrThrow({ where: { id: c.challenge_id } });
-    expect(saved.codeDigest).toMatch(/^[a-f0-9]{64}$/);
-    expect(JSON.stringify(saved)).not.toContain('"' + code + '"');
-    h.capture.code = code;
-    expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id }, [], foreign)).body.status).toBe('invalid_verification');
-    h.capture.code = code === '000000' ? '111111' : '000000';
-    for (let i = 0; i < 5; i++) expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body.status).toBe('invalid_verification');
-    h.capture.code = code;
+    expect(JSON.stringify(saved)).not.toContain(token);
+    const page = await request(h.app).get(link.pathname).set('Host', 'preview.example.test').expect(200);
+    expect(page.headers['cache-control']).toBe('no-store');
+    expect(page.headers['referrer-policy']).toBe('no-referrer');
+    expect(page.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+    expect(page.text).toContain('Confirm verification');
+    expect(page.text).not.toContain(token);
     expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body.status).toBe('invalid_verification');
-    h.clock.time = new Date(+h.clock.time + 61000);
-    const replaced = (await h.start()).body;
-    h.clock.time = new Date(+h.clock.time + 61000);
-    const pending = (await h.start()).body;
-    expect((await h.send('verify_appointment_customer', { challenge_id: replaced.challenge_id })).body.status).toBe('invalid_verification');
-    h.capture.code = h.sender.sendSms.mock.calls.at(-1)![0].body.match(/\b\d{6}\b/)![0];
-    h.clock.time = new Date(+h.clock.time + 300001);
-    expect((await h.send('verify_appointment_customer', { challenge_id: pending.challenge_id })).body.status).toBe('invalid_verification');
-    const auth = await h.verify();
-    expect((await h.send('lookup_appointment', { authorization: auth }, [], foreign)).body.status).toBe('verification_required');
-    const row = await h.db.prisma.appointmentVerification.findUniqueOrThrow({ where: { authorization: auth } });
-    expect(h.logs.join('')).not.toContain(h.sender.sendSms.mock.calls.at(-1)![0].body);
+    const wrong = new URL(link);
+    wrong.hash = c.challenge_id + '.' + 'A'.repeat(43);
+    await h.confirmLink(wrong).expect(400);
+    const confirmations = await Promise.all([h.confirmLink(link), h.confirmLink(link, h.otherApp)]);
+    expect(confirmations.map(response => response.status).sort()).toEqual([200, 400]);
+    expect(confirmations.find(response => response.status === 200)?.body).toEqual({ verified: true });
+    expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id }, [], foreign)).body.status).toBe('invalid_verification');
+    const grant = (await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body;
+    expect(grant.status).toBe('verified');
+    expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body).toEqual(grant);
+    expect((await h.send('lookup_appointment', { authorization: grant.authorization }, [], foreign)).body.status).toBe('verification_required');
+    expect(h.logs.join('')).not.toContain(token);
     expect(h.logs.join('')).not.toContain(phone);
     expect(await h.db.prisma.smsNotification.count({ where: { businessId: h.id } })).toBe(0);
-    expect((await h.send('verify_appointment_customer', { challenge_id: row.id })).body.status).toBe('invalid_verification');
     h.clock.time = new Date(+h.clock.time + 600001);
-    expect((await h.send('lookup_appointment', { authorization: auth })).body.status).toBe('verification_required');
+    expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body.status).toBe('invalid_verification');
+    expect((await h.send('lookup_appointment', { authorization: grant.authorization })).body.status).toBe('verification_required');
+  });
+
+  it('rejects superseded, expired and undelivered links and preserves attempt limits', async () => {
+    const h = await fixture('bicycle', { private: true });
+    await h.book();
+    const replaced = await h.waitForLink((await h.start()).body.challenge_id);
+    h.clock.time = new Date(+h.clock.time + 61000);
+    const pending = (await h.start()).body;
+    await h.confirmLink(replaced).expect(400);
+    const expired = await h.waitForLink(pending.challenge_id);
+    h.clock.time = new Date(+h.clock.time + 300001);
+    await h.confirmLink(expired).expect(400);
+    expect((await h.send('verify_appointment_customer', { challenge_id: pending.challenge_id })).body.status).toBe('invalid_verification');
+    const limited = (await h.start()).body;
+    const active = await h.waitForLink(limited.challenge_id);
+    const wrong = new URL(active);
+    wrong.hash = limited.challenge_id + '.' + 'A'.repeat(43);
+    for (let i = 0; i < 5; i++) await h.confirmLink(wrong).expect(400);
+    await h.confirmLink(active).expect(400);
     h.sender.sendSms.mockRejectedValueOnce(Error('provider offline'));
     h.clock.time = new Date(+h.clock.time + 3600001);
     const failed = (await h.start()).body;
     expect(failed.status).toBe('verification_started');
+    await vi.waitFor(() => expect(h.logs.join('')).toContain('VERIFICATION_SMS_FAILED'), { timeout: 5000 });
+    await h.confirmLink(h.smsLink()).expect(400);
     expect((await h.send('verify_appointment_customer', { challenge_id: failed.challenge_id })).body.status).toBe('invalid_verification');
+  });
+
+  it('honors Twilio sender suppression even after affirmative verification consent', async () => {
+    const h = await fixture('bicycle', { private: true });
+    await h.book();
+    await h.db.prisma.smsSenderSuppression.create({ data: {
+      sender: platformSender, recipient: phone, blocked: true, consentAfter: new Date(+h.clock.time - 60000),
+    } });
+    const suppressionRead = vi.spyOn(h.db.prisma.smsSenderSuppression, 'findUnique');
+    const challenge = (await h.start().expect(200)).body;
+    expect(challenge.status).toBe('verification_started');
+    await vi.waitFor(() => expect(suppressionRead).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    const smsLock = new PostgresBookingLock(h.db.lockPool, 5000);
+    await smsLock.withLock(recipientResource(platformSender, phone), async () => {
+      expect(h.sender.sendSms).not.toHaveBeenCalled();
+    });
+    expect((await h.send('verify_appointment_customer', { challenge_id: challenge.challenge_id }).expect(200)).body.status).toBe('invalid_verification');
+  });
+  it('applies a Cambridge area proof to a confirmed appointment across equivalent province spellings', async () => {
+    const h = await fixture('painting', { area: true });
+    const location = { country: 'CA', region: 'ON', city: 'Cambridge', postal_code: 'N1R 1A1' };
+    const evidence = { ...location, region: '  oNTARIO  ', city: '  CAMBRIDGE ', postal_code: 'n1r\t1a1' };
+    const verify = (fields: object) => h.send('verify_service_area', { service_ids: h.serviceIds, ...fields }).expect(200);
+    const long = (await verify(evidence)).body, short = (await verify(location)).body;
+    expect(long).toEqual(short);
+    expect(long.status).toBe('supported');
+    expect((await verify({ ...location, city: 'Waterloo' })).body.status).toBe('unsupported');
+    expect((await verify({ ...location, postal_code: 'N2L 1A1' })).body.status).toBe('unsupported');
+    const slots = (await h.search({ service_area: { location, area_token: long.area_token } }).expect(200)).body;
+    expect(slots.status).toBe('available');
+    const action = (await h.prepare(slots.available_slots[0].slot_id).expect(200)).body;
+    expect((await h.execute('create_appointment', action).expect(200)).body.status).toBe('confirmed');
+    expect(h.calendar.events.size).toBe(1);
+  });
+
+  it('keeps staff fallback for unknown numbers and verifies existing customers to create a booking when required', async () => {
+    const h = await fixture('bicycle', { private: true, communications: { verification_required: 'true' } });
+    expect((await h.search()).body.status).toBe('verification_required');
+    const unknown = (await h.start()).body;
+    expect(unknown.status).toBe('verification_started');
+    expect((await h.send('verify_appointment_customer', { challenge_id: unknown.challenge_id })).body.status).toBe('invalid_verification');
+    expect(h.sender.sendSms).not.toHaveBeenCalled();
+    await h.db.prisma.customer.create({ data: { businessId: h.id, name: 'Existing customer', phoneNumber: phone } });
+    h.clock.time = new Date(+h.clock.time + 61000);
+    const authorization = await h.verify();
+    const slots = (await h.search({ authorization })).body.available_slots;
+    expect((await h.prepare(slots[0].slot_id, { authorization, customer_phone: otherPhone })).body.status).toBe('verification_required');
+    const prepared = (await h.prepare(slots[0].slot_id, { authorization })).body;
+    expect((await h.execute('create_appointment', prepared)).body.status).toBe('confirmed');
   });
   it('preserves the original appointment on conflict, reconciles a move and a lost cancellation, and invalidates revision-bound notices', async () => {
     const h = await fixture('bicycle', { private: true });
@@ -342,6 +437,8 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(changed).toMatchObject({ status: 'rescheduled', revision: 2 });
     expect((await h.execute('reschedule_appointment', proposed)).body).toEqual(changed);
     expect(moveSpy).toHaveBeenCalledTimes(1);
+    expect(h.calendar.events.get(before.googleCalendarEventId)?.start.toISOString()).toBe(new Date(replacement.start).toISOString());
+    expect(h.calendar.events.size).toBe(2);
     expect((await h.db.prisma.smsNotification.findUniqueOrThrow({ where: { id: notice.id } })).state).toBe('INVALIDATED');
     expect((await fetch()).startTime.toISOString()).toBe(new Date(replacement.start).toISOString());
     expect((await prep('RESCHEDULE_APPOINTMENT', replacement.slot_id)).status).toBe('stale_slot');
@@ -353,6 +450,8 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const results = await Promise.all([h.execute('cancel_appointment', cancel), h.execute('cancel_appointment', cancel, h.id, h.otherApp)]);
     expect(results.map(r => r.body.status).sort()).toEqual(['cancelled', 'uncertain_outcome']);
     expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(h.calendar.events.has(before.googleCalendarEventId)).toBe(false);
+    expect(h.calendar.events.size).toBe(1);
     expect(await fetch()).toMatchObject({ status: 'CANCELLED', revision: 3 });
     const changes = await h.db.prisma.appointmentChange.findMany({ where: { appointmentId: appointment_id }, orderBy: { revision: 'asc' } });
     expect(changes.map(c => c.notificationIntent)).toEqual(['appointment_booked', 'appointment_rescheduled', 'appointment_cancelled']);

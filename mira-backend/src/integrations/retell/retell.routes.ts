@@ -52,7 +52,7 @@ export function retellRoutes(env: Env, store: Store, calendar: Calendar, appoint
     }
     const testedTransfer = !fact && db ? !!await approvedTransferDestination(db, business, context, now()) : false;
     const information = fact ? businessFact(business, fact)
-      : await businessInformation(store, business, now, env.AREA_TOKEN_SECRET, !!pricing, env.SMS_ENABLED, testedTransfer);
+      : await businessInformation(store, business, now, env.AREA_TOKEN_SECRET, !!pricing, env.SMS_ENABLED, testedTransfer, verification?.available);
     if (!fact) await store.callContext(business.id, context, true);
     await assertCurrent(business);
     res.json(information);
@@ -107,11 +107,13 @@ export function retellRoutes(env: Env, store: Store, calendar: Calendar, appoint
       const {args,business,context}=await adaptFunction(req,name,env,store);
       if (!db || !verification) throw new AppError('APPOINTMENTS_UNAVAILABLE','Appointment management is temporarily unavailable.',503);
       const result=await appointmentResult(()=>lock.withBusinessLock(business.id,async(assertBusiness,calendarLock)=>{
-        const current=await store.business(business.id);
-        if (!current) throw contextRequired();
-        if (name!=='get_action_status') await assertCurrent(business);
-        const call=await db.callLog.findFirst({where:{businessId:business.id,retellCallId:context.callId}});
-        if (!call) throw contextRequired();
+        const [current, call] = await Promise.all([
+          store.business(business.id),
+          db.callLog.findFirst({ where: { businessId: business.id, retellCallId: context.callId }, select: { id: true, lifecycleRank: true } }),
+        ]);
+        if (!current || !call) throw contextRequired();
+        if (name !== 'get_action_status' && (current.publication?.versionId !== context.configurationVersionId
+          || current.publication?.revision !== context.publicationRevision)) throw contextRequired();
         if (call.lifecycleRank>=2 && name!=='get_action_status') return {status:'stale_action'} as const;
         const staff = new StaffActions(db, store, current, context, call.id, now, assertBusiness, env.SMS_ENABLED);
         if (name === 'get_action_status') {
@@ -150,7 +152,7 @@ export function retellRoutes(env: Env, store: Store, calendar: Calendar, appoint
   appointment('get_action_status',(s,args)=>s.status(args.action_token));
   appointment('lookup_appointment',(s,args)=>s.lookup(args.authorization,args.after));
   appointment('start_appointment_verification',(_s,args,b,c,id)=>verification!.start(b.id,id,args.phone,c));
-  appointment('verify_appointment_customer',(_s,args,b,c,id)=>verification!.verify(b.id,id,c.callId,args.challenge_id));
+  appointment('verify_appointment_customer',(_s,args,b,_c,id)=>verification!.verify(b.id,id,args.challenge_id));
   for (const [name, kind] of [['create_lead', 'CREATE_LEAD'], ['request_crew_followup', 'REQUEST_STAFF_FOLLOWUP']] as const) {
     router.post('/' + name.replaceAll('_', '-'), async (req, res) => {
       const { args, context, business } = await adaptFunction(req, name, env, store);

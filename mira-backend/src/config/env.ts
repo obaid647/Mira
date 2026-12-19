@@ -26,6 +26,10 @@ const envSchema = configurationEnvSchema.safeExtend({
   DIRECT_URL: pgUrl.optional(),
   RETELL_API_KEY: optionalSecret,
   APPOINTMENT_OTP_SECRET: optionalSecret.pipe(z.string().min(32).optional()),
+  APPOINTMENT_VERIFICATION_ORIGIN: optionalSecret.pipe(z.url().refine(value => {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.origin === value;
+  }, 'Use an HTTPS origin without a trailing slash.').optional()),
   AREA_TOKEN_SECRET: optionalSecret.pipe(z.string().min(32).optional()),
   GOOGLE_CLIENT_ID: optionalSecret,
   GOOGLE_CLIENT_SECRET: optionalSecret,
