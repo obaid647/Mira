@@ -12,13 +12,13 @@ import { retellArguments, type RetellFunction } from './retell.schemas.js';
 export type RawRequest = Request & { rawBody?: Buffer };
 export const callSchema = z.object({ call_id: z.string().min(1).max(200), agent_id: z.string().min(1).max(200), from_number: z.string().max(50).optional(), to_number: z.string().max(50).optional(), call_type: z.enum(['phone_call', 'web_call']).optional(), direction: z.enum(['inbound', 'outbound']).optional() });
 export async function resolveCallBusiness(store: Store, call: z.infer<typeof callSchema>) {
-  const business = await store.businessByAgent(call.agent_id);
-  if (!business) throw unauthorized();
-  if (call.call_type === 'phone_call' || call.to_number) {
-    if (call.direction === 'outbound' || !call.to_number) throw unauthorized();
-    const routed = await store.businessByNumber(call.to_number);
-    if (!routed || routed.id !== business.id) throw unauthorized();
-  }
+  const inbound = call.call_type === 'phone_call' || !!call.to_number;
+  if (inbound && (call.direction === 'outbound' || !call.to_number)) throw unauthorized();
+  const [business, routedId] = await Promise.all([
+    store.businessByAgent(call.agent_id),
+    call.to_number ? store.businessIdByNumber(call.to_number) : null,
+  ]);
+  if (!business || (inbound && routedId !== business.id)) throw unauthorized();
   return business;
 }
 const envelopeSchema = z.object({ name: z.string(), args: z.record(z.string(), z.unknown()), call: callSchema });

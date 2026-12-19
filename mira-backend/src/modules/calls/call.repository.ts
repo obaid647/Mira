@@ -13,18 +13,23 @@ export async function ensureCall(tx: Prisma.TransactionClient, businessId: strin
 export class CallRepository {
   constructor(private db: PrismaClient) {}
   async context(businessId: string, context: CallContext, loaded = false) {
+    if (!loaded) {
+      const call = await this.db.callLog.findUnique({ where: { retellCallId: context.callId }, select: {
+        businessId: true, businessInformationRetrievedAt: true, configurationVersionId: true, publicationRevision: true,
+      } });
+      if (call && call.businessId !== businessId) throw new AppError('UNAUTHORIZED', 'Call does not belong to this business.', 401);
+      return !!call?.businessInformationRetrievedAt && call.configurationVersionId === context.configurationVersionId
+        && call.publicationRevision === context.publicationRevision;
+    }
     return this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryKey('call:' + context.callId)}::bigint)`;
-      const call = await ensureCall(tx, businessId, context);
-      if (loaded) {
-        const business = await tx.business.findUnique({ where: { id: businessId }, select: { activeConfigurationId: true, publicationRevision: true } });
-        if (business?.activeConfigurationId !== context.configurationVersionId || business?.publicationRevision !== context.publicationRevision) throw contextRequired();
-        await tx.callLog.update({ where: { retellCallId: context.callId }, data: {
-          businessInformationRetrievedAt: new Date(), configurationVersionId: context.configurationVersionId, publicationRevision: context.publicationRevision,
-        } });
-      }
-      return loaded || (call.businessInformationRetrievedAt !== null && call.configurationVersionId === context.configurationVersionId
-        && call.publicationRevision === context.publicationRevision);
+      await ensureCall(tx, businessId, context);
+      const business = await tx.business.findUnique({ where: { id: businessId }, select: { activeConfigurationId: true, publicationRevision: true } });
+      if (business?.activeConfigurationId !== context.configurationVersionId || business?.publicationRevision !== context.publicationRevision) throw contextRequired();
+      await tx.callLog.update({ where: { retellCallId: context.callId }, data: {
+        businessInformationRetrievedAt: new Date(), configurationVersionId: context.configurationVersionId, publicationRevision: context.publicationRevision,
+      } });
+      return true;
     });
   }
   async record(u: WebhookUpdate) {

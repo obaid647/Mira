@@ -39,7 +39,7 @@ export class MemoryStore implements Store, NotificationStore {
   async ping() {}
   async business(id: string) { return this.businesses.get(id) ?? null; }
   async businessByAgent(id: string) { return [...this.businesses.values()].find(b => b.retellAgentId === id) ?? null; }
-  async businessByNumber(number: string) { return this.businesses.get(this.numbers.get(number) ?? '') ?? null; }
+  async businessIdByNumber(number: string) { return this.numbers.get(number) ?? null; }
   async apiCredential(hash: string) { return this.credentials.get(hash) ?? null; }
   async callContext(businessId: string, context: CallContext, loaded = false) {
     const existing = this.loadedCalls.get(context.callId);

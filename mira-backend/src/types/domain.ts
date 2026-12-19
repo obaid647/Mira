@@ -77,7 +77,7 @@ export interface Store {
   ping(): Promise<void>;
   business(id: string): Promise<Business | null>;
   businessByAgent(agentId: string): Promise<Business | null>;
-  businessByNumber(number: string): Promise<Business | null>;
+  businessIdByNumber(number: string): Promise<string | null>;
   apiCredential(hash: string): Promise<{ id: string; businessId: string; kind: string; revokedAt: Date | null } | null>;
   callContext(businessId: string, context: CallContext, loaded?: boolean): Promise<boolean>;
   publicationIsCurrent(businessId: string, versionId: string, revision: number): Promise<boolean>;

@@ -43,8 +43,8 @@ export class BusinessRepository {
   }
   async byId(id: string) { return decode(await this.db.business.findUnique({ where: { id }, include: businessRelations })); }
   async byAgent(retellAgentId: string) { return decode(await this.db.business.findUnique({ where: { retellAgentId }, include: businessRelations })); }
-  async byNumber(number: string) {
-    const row = await this.db.businessPhoneNumber.findUnique({ where: { number }, include: { business: { include: businessRelations } } });
-    return decode(row?.business ?? null);
+  async idByNumber(number: string) {
+    const row = await this.db.businessPhoneNumber.findUnique({ where: { number }, select: { businessId: true } });
+    return row?.businessId ?? null;
   }
 }

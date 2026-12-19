@@ -10,7 +10,7 @@ export function createStore(db: PrismaClient): Store {
   const calls = new CallRepository(db), knowledge = new KnowledgeRepository(db);
   return {
     ping: async () => { await db.$queryRaw`SELECT 1`; }, business: id => businesses.byId(id), businessByAgent: id => businesses.byAgent(id),
-    businessByNumber: number => businesses.byNumber(number),
+    businessIdByNumber: number => businesses.idByNumber(number),
     apiCredential: secretHash => db.businessApiKey.findUnique({ where: { secretHash }, select: { id: true, businessId: true, kind: true, revokedAt: true } }),
     callContext: (businessId, context, loaded) => calls.context(businessId, context, loaded),
     publicationIsCurrent: (businessId, versionId, revision) => businesses.publicationIsCurrent(businessId, versionId, revision),
