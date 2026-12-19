@@ -38,6 +38,9 @@ Record the business IDs, test timestamps, sanitized results and appointment/even
 
 Use the [shared appointment instructions](retell-setup.md#shared-appointment-instructions) for the two-tenant staged phone scenarios and the [booking recovery runbook](booking-recovery.md) for interrupted actions. Record hosted evidence separately from local tests.
 
+- On an unpublished staging agent, interrupt a prepared readback midway with “Yeah.” Verify no mutation and confirm that Mira repeats the full readback with the same token. Reply “Okay” when the readback finishes and verify one mutation. Repeat with a refusal, a time correction, and a conditional reply. Check the confirmation reason codes by request ID using sanitized logs.
+- Ask the two optional SMS questions separately, decline one, and confirm the final appointment with “Sure.” Verify that only the accepted purpose is recorded and that retrying the action queues no duplicate messages. Exercise each case on the dedicated test calendar and sender.
+
 ## Phase 5 staging acceptance
 
 1. Confirm Railway is pointed at isolated staging PostgreSQL and the test calendars. Deploy the Phase 5 build from `mira-backend` with Node 24, apply `npm run db:deploy`, and check `/health`, `/ready`, and `/openapi.json`. Use `CONFIGURATION_ENVIRONMENT=sandbox` and configure staging-only operator, database, Google, and Retell credentials.
