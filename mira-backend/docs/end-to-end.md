@@ -48,3 +48,17 @@ Use the [shared appointment instructions](retell-setup.md#shared-appointment-ins
 6. Record a lead and a complaint follow-up, retry each with its token, and review the queue and provider outcomes through the operator API. Test no configured destination, provider failure, a missing marketing email, a genuine supplier, a corrected solicitation classification, and the emergency direction. Confirm a notification receipt leaves the staff request unchanged.
 7. Keep transfer gated. Test the controlled destination and Retell failure edge on an unpublished staging agent. Retrieve the current `publicationRevision` and `retellAgentId` from `GET /api/operator/businesses/<id>`. Send `PUT /api/operator/businesses/<id>/transfer-approval` using the operator key and JSON fields `agentId`, `destination`, `publicationRevision`, and `stagingTestPassed: true`. Exercise an inbound call during approved hours and test outside hours, on a browser call, and for confirmed solicitation. Route unavailable and failed transfers to staff follow-up. Use DELETE on the same path to revoke the attestation.
 8. Record the staging revision, time, business IDs, sanitized request and notification identifiers, and observed outcomes. Keep hosted acceptance pending until the provider and phone checks have passed.
+
+## Phase 6 Retell tool timing
+
+The signed PostgreSQL integration workload exercised all 21 Retell endpoints with the SMS link workflow enabled and mocked providers. Timing starts at Express entry and ends when the response finishes. The report includes HTTP 200 outcomes, including business refusals. It records the sample count, p50, p95, median SQL executions, advisory lock wait, Calendar calls and duration, and response bytes per endpoint. To capture a comparable report from `mira-backend`, set `MIRA_PROFILE_RETELL` to `before` or `after` and run `npm run test:database` against disposable PostgreSQL. The report is written to `.cache/retell-profile-before.json` or `.cache/retell-profile-after.json`.
+
+| Tool | Samples per run | p50 before → after | p95 before → after | Median SQL executions | Median Calendar calls |
+|---|---:|---:|---:|---:|---:|
+| `create_appointment` | 33 | 67.55 → 42.51 ms | 169.10 → 67.68 ms | 59 → 49 | 3 → 2 |
+| `check_availability` | 50 | 40.35 → 21.59 ms | 59.22 → 36.32 ms | 43 → 32 | 1 → 1 |
+| `get_services` | 49 | 18.31 → 7.28 ms | 33.16 → 12.59 ms | 15 → 9 | 0 → 0 |
+| `reschedule_appointment` | 5 | 27.37 → 34.41 ms | 73.15 → 40.27 ms | 39 → 32 | 3 → 3 |
+| `cancel_appointment` | 8 | 38.79 → 24.46 ms | 132.24 → 131.56 ms | 33 → 26 | 1 → 1 |
+
+Calendar creation still checks conflicts immediately before insertion. Median Retell response sizes stayed the same. A few low-sample tools had higher observed p95 times, and rescheduling had a higher observed median despite fewer SQL executions. These local measurements use a fake Calendar. Hosted provider timing and real inbound acceptance remain open.
