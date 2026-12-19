@@ -12,5 +12,5 @@
     "phone"
   ],
   "additionalProperties": false,
-  "description": "Check for private verification capture and explicit verification SMS consent. Follow staff fallback when returned."
+  "description": "Start private SMS link verification for the supplied number. Ask the consent question exactly and call again after an affirmative reply. Ask the caller to confirm on the private page, then use the returned challenge ID. Offer staff assistance when verification is unavailable."
 }

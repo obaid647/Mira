@@ -28,11 +28,11 @@ export const appointmentContract = {
     example: { action_token: token }
   },
   start_appointment_verification: {
-    description: 'Check for private verification capture and explicit verification SMS consent. Follow staff fallback when returned.',
+    description: 'Start private SMS link verification for the supplied number. Ask the consent question exactly and call again after an affirmative reply. Ask the caller to confirm on the private page, then use the returned challenge ID. Offer staff assistance when verification is unavailable.',
     example: { phone: '+15195550123' }
   },
   verify_appointment_customer: {
-    description: 'Check the challenge using the approved private capture channel. Never ask the caller to speak a code or include it in tool arguments.',
+    description: 'After the caller confirms on the private SMS page, submit only the challenge ID to retrieve the authorization for this call. Keep the authorization in tool context. Offer staff assistance if verification cannot be completed.',
     example: { challenge_id: token }
   },
   lookup_appointment: {

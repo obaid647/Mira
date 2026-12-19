@@ -18,7 +18,7 @@ const descriptions: Record<string, string> = {
   slot_id: 'Copy the selected slot_id from check_availability for this exact request and call.',
   action_token: 'Copy the original prepared action token. Reuse it for status and retries.',
   authorization: 'Copy the private verification grant returned for this call.',
-  challenge_id: 'Copy the challenge identifier. Never include a verification code in the tool arguments.',
+  challenge_id: 'Copy the challenge ID from start_appointment_verification. The customer confirms the SMS link in their browser.',
   appointment_id: 'Copy the verified appointment selection from lookup_appointment.',
   request_id: 'Assign once for this proposal and reuse on retry. Use a fresh ID for corrected details.',
   appointment_type_id: 'Use an eligible published type ID shared by the requested services.',

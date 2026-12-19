@@ -5,12 +5,12 @@
       "type": "string",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Copy the challenge identifier. Never include a verification code in the tool arguments."
+      "description": "Copy the challenge ID from start_appointment_verification. The customer confirms the SMS link in their browser."
     }
   },
   "required": [
     "challenge_id"
   ],
   "additionalProperties": false,
-  "description": "Check the challenge using the approved private capture channel. Never ask the caller to speak a code or include it in tool arguments."
+  "description": "After the caller confirms on the private SMS page, submit only the challenge ID to retrieve the authorization for this call. Keep the authorization in tool context. Offer staff assistance if verification cannot be completed."
 }

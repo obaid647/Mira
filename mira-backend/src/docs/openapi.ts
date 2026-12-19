@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { appointmentTools, outcome } from '../modules/appointments/workflow.schema.js';
+import { appointmentVerificationPath } from '../modules/appointments/verification.js';
+import { appointmentVerificationConfirmation } from '../modules/appointments/verification.routes.js';
 import { appointmentContract, communicationsContract } from '../integrations/retell/appointment-contract.js';
 import { classificationOutcome, optOutOutcome, transferOutcome } from '../modules/calls/reception-policy.js';
 import { hoursSchema } from '../modules/businesses/business.schema.js';
@@ -76,6 +78,7 @@ export function createOpenApiDocument(now: Date) {
     tags: [
       { name: 'Health', description: 'Process health and database readiness.' },
       { name: 'Functions', description: 'Retell-signed calls with a tenant tools credential.' },
+      { name: 'Customer verification', description: 'Private browser confirmation from an appointment verification text.' },
       { name: 'Webhooks', description: 'Signed provider events.' },
     ],
     paths: {
@@ -88,6 +91,27 @@ export function createOpenApiDocument(now: Date) {
         tags: ['Health'], operationId: 'ready', summary: 'Check database readiness', security: [],
         responses: { '200': jsonResponse('Ready', 'Database is reachable.'), '503': jsonResponse('Error', 'Database is unreachable.') },
       } },
+      [appointmentVerificationPath]: {
+        get: {
+          tags: ['Customer verification'], operationId: 'appointmentVerificationPage', security: [],
+          summary: 'Show the confirmation page',
+          description: 'The browser reads the private challenge ID and token from the SMS URL fragment. Opening the page leaves verification pending until the customer explicitly confirms.',
+          responses: { '200': { description: 'Confirmation page', content: { 'text/html': { schema: { type: 'string' } } } },
+            '404': jsonResponse('Error', 'Appointment verification is disabled.') },
+        },
+        post: {
+          tags: ['Customer verification'], operationId: 'confirmAppointmentVerification', security: [],
+          summary: 'Confirm and consume a private SMS link',
+          requestBody: { required: true, content: { 'application/json': { schema: inputSchema(appointmentVerificationConfirmation) } } },
+          responses: {
+            '200': { description: 'Verification confirmed', content: { 'application/json': { schema: inputSchema(z.object({ verified: z.literal(true) })) } } },
+            '400': { description: 'Verification unavailable or malformed request', content: { 'application/json': { schema: { oneOf: [
+              inputSchema(z.object({ verified: z.literal(false) })), ref('Error'),
+            ] } } } },
+            '404': jsonResponse('Error', 'Appointment verification is disabled.'),
+          },
+        },
+      },
       '/api/retell/get-business-information': { post: functionOperation('get_business_information', 'Get business information',
         'BusinessInput', 'BusinessInformation', {}, 'An empty startup request loads the published context. After startup, select a fact to retrieve that field and its sources.') },
       '/api/retell/get-services': { post: functionOperation('get_services', 'Verify a requested service', 'ServiceInput', 'ServiceVerification',
@@ -97,7 +121,7 @@ export function createOpenApiDocument(now: Date) {
       '/api/retell/search-business-knowledge': { post: functionOperation('search_business_knowledge', 'Find an approved answer', 'KnowledgeSearchInput', 'KnowledgeSearch',
         { question: 'How should I prepare for the visit?' }, 'Matches approved question phrasings and returns answers with DOCX provenance.') },
       '/api/retell/verify-service-area': { post: functionOperation('verify_service_area', 'Verify service area', 'ServiceAreaInput', 'ServiceArea',
-        { service_ids: ['REPLACE_WITH_VERIFIED_SERVICE_ID'], country: 'CA', city: 'Example City' }, 'Applies published location rules and issues a five-minute area token for supported scope.') },
+        { service_ids: ['REPLACE_WITH_VERIFIED_SERVICE_ID'], country: 'CA', city: 'Example City' }, 'Applies published location rules and issues a five-minute area token for supported scope. Canadian regions accept province or territory names and standard two-letter codes.') },
       '/api/retell/log-knowledge-gap': { post: functionOperation('log_knowledge_gap', 'Record an unanswered question', 'KnowledgeGapInput', 'KnowledgeGap',
         { question_summary: 'Which payment methods do you accept?', reason: 'missing' }, 'Stores a sanitized summary for operator review. Retries are deduplicated.') },
       '/api/retell/get-pricing-requirements': { post: functionOperation('get_pricing_requirements', 'Get approved pricing requirements',
@@ -164,7 +188,7 @@ export function createOpenApiDocument(now: Date) {
           service_area: z.array(z.string()), current_local_time: z.iso.datetime({ offset: true }),
           capabilities: z.object({
             appointment_booking: z.boolean(), direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.boolean(), knowledge_search: z.boolean(),
-            customer_verification: z.literal(false), transfer: z.boolean(), reminders: z.boolean(), service_area_check: z.boolean(),
+            customer_verification: z.boolean(), transfer: z.boolean(), reminders: z.boolean(), service_area_check: z.boolean(),
             sms_updates: z.boolean(), staff_followup: z.boolean(), marketing_redirection: z.boolean(),
           }),
           sources: workbookSources,
