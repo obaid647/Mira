@@ -12,5 +12,5 @@
     "action_token"
   ],
   "additionalProperties": false,
-  "description": "Execute the verified move after exact confirmation. Announce the change only for rescheduled."
+  "description": "Execute the verified move after the full readback and a direct affirmative reply. If confirmation_required, repeat the full question and keep the token. Announce the change only for rescheduled."
 }

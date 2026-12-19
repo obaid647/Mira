@@ -12,5 +12,5 @@
     "action_token"
   ],
   "additionalProperties": false,
-  "description": "Read the durable result for this action. Use after interruptions and uncertain responses."
+  "description": "Read the durable result using the original action token after an execution timeout or uncertain outcome."
 }

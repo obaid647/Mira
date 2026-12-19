@@ -121,5 +121,5 @@
     "request_id"
   ],
   "additionalProperties": false,
-  "description": "Prepare the exact appointment, lead or staff follow-up. Ask each optional sms_questions entry separately in order, then read question exactly and wait for confirmation. Use WITHDRAW after a correction."
+  "description": "Prepare the exact appointment, lead or staff follow-up. Ask optional sms_questions separately in order, then read question verbatim and wait for a direct, complete affirmative reply. If interrupted or unclear, repeat the full question with the same token. Use WITHDRAW if the caller refuses the action or changes its details."
 }

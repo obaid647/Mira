@@ -12,5 +12,5 @@
     "action_token"
   ],
   "additionalProperties": false,
-  "description": "Book the exact confirmed prepared appointment. Announce success only for confirmed."
+  "description": "Book the prepared appointment after the full readback and a direct affirmative reply. If confirmation_required, repeat the full question and keep the token. Announce success only for confirmed."
 }

@@ -12,5 +12,5 @@
     "action_token"
   ],
   "additionalProperties": false,
-  "description": "Record a REQUEST_STAFF_FOLLOWUP prepared action after exact caller confirmation. Report the request and notification outcomes separately."
+  "description": "Record a REQUEST_STAFF_FOLLOWUP prepared action after the full readback and a direct affirmative reply. If confirmation_required, repeat the full question and keep the token. Report the request and notification outcomes separately."
 }

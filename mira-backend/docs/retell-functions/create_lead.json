@@ -12,5 +12,5 @@
     "action_token"
   ],
   "additionalProperties": false,
-  "description": "Record a CREATE_LEAD prepared action after exact caller confirmation."
+  "description": "Record a CREATE_LEAD prepared action after the full readback and a direct affirmative reply. If confirmation_required, repeat the full question and keep the token."
 }

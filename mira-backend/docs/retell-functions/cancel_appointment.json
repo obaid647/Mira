@@ -12,5 +12,5 @@
     "action_token"
   ],
   "additionalProperties": false,
-  "description": "Execute the verified cancellation after exact confirmation. Announce cancellation only for cancelled."
+  "description": "Execute the verified cancellation after the full readback and a direct affirmative reply. If confirmation_required, repeat the full question and keep the token. Announce cancellation only for cancelled."
 }
