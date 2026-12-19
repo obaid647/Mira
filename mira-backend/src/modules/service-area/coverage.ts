@@ -57,7 +57,7 @@ export function evaluateCoverage(rules: readonly ServiceAreaRule[], serviceId: s
     && (!best || (compare(candidate, best) >= 0 && candidate.rule.supported !== best.rule.supported)));
   const missing_fields = [...new Set(uncertain.flatMap(candidate => candidate.missing))];
   const conflict = !!best && leading.some(candidate => candidate.rule.supported !== best.rule.supported);
-  const status = conflict || missing_fields.length ? 'ambiguous' : best?.rule.supported ? 'supported' : 'unsupported';
+  const status = conflict || missing_fields.length ? 'ambiguous' as const : best?.rule.supported ? 'supported' as const : 'unsupported' as const;
   const sources = [...leading, ...uncertain].map(({ rule }) => ({ sheet: 'Service Areas' as const, area_id: rule.area_id, row: rule.sourceRow }));
   return { status, missing_fields, sources };
 }

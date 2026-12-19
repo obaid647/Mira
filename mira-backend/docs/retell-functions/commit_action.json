@@ -12,5 +12,5 @@
     "action_token"
   ],
   "additionalProperties": false,
-  "description": "Record a REQUEST_STAFF_FOLLOWUP prepared action after the full readback and a direct affirmative reply. If confirmation_required, repeat the full question and keep the token. Report the request and notification outcomes separately."
+  "description": "Execute the stored proposal after a complete readback and clear direct assent such as \"yeah.\" Use only the prepared token. Repeat the full question with the same token if confirmation is required. Use the returned action status to describe the outcome."
 }

@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "properties": {
+    "phone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "description": "Verified caller information for phone."
+    },
+    "challenge_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the challenge ID from access_appointments. The customer confirms the SMS link in their browser."
+    },
+    "include_appointments": {
+      "type": "boolean",
+      "description": "When submitting a challenge ID, use true for the first appointment page or false for authorization only."
+    },
+    "authorization": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the private verification grant returned for this call."
+    },
+    "after": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Verified caller information for after."
+    }
+  },
+  "additionalProperties": false,
+  "description": "Use a phone number to request separate SMS consent and submit it again after consent. After the caller reports browser confirmation, use the challenge ID with include_appointments true or false. Use the grant with the optional cursor for later pages. Keep grants private and offer enabled staff help when verification fails."
+}

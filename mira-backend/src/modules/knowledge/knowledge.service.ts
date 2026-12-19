@@ -14,7 +14,7 @@ function answerFor(entries: KnowledgeEntry[], serviceId: string | null) {
   const scoped = entries.filter(entry => entry.serviceId === serviceId);
   const eligible = scoped.length ? scoped : entries.filter(entry => entry.serviceId === null);
   const answers = new Set(eligible.map(entry => entry.answer.replace(/\s+/g, ' ').trim()));
-  const status = answers.size > 1 ? 'conflict' : answers.size ? 'verified' : 'missing';
+  const status = answers.size > 1 ? 'conflict' as const : answers.size ? 'verified' as const : 'missing' as const;
   return { service_id: serviceId, status, answer: status === 'verified' ? eligible[0]!.answer : null,
     sources: eligible.map(source) };
 }
@@ -37,7 +37,11 @@ export async function searchBusinessKnowledge(store: Store, business: Business, 
 }
 
 export const gapReasons = ['missing', 'conflict', 'unavailable', 'unsupported'] as const;
-type GapReason = typeof gapReasons[number];
+export type KnowledgeGap = {
+  reason: typeof gapReasons[number];
+  service_id?: string;
+  question_summary: string;
+};
 
 // Accept a short general question and omit summaries that look caller-specific.
 export function sanitizeQuestionSummary(raw: string): string | null {
@@ -52,11 +56,8 @@ export function sanitizeQuestionSummary(raw: string): string | null {
   return safe.length >= 8 ? safe : null;
 }
 
-export async function logKnowledgeGap(store: Store, business: Business, context: CallContext, input: {
-  reason: GapReason; service_id?: string; question_summary: string;
-}) {
+export async function logKnowledgeGap(store: Store, business: Business, context: CallContext, input: KnowledgeGap) {
   const metadata = publicationMetadata(business);
-  if (input.service_id) await requireOfferedServices(store, business, [input.service_id]);
   const questionSummary = sanitizeQuestionSummary(input.question_summary);
   const fingerprint = createHash('sha256').update(JSON.stringify([
     business.id, metadata.configuration_version_id, context.callId, input.service_id ?? null,
@@ -64,5 +65,4 @@ export async function logKnowledgeGap(store: Store, business: Business, context:
   ])).digest('hex');
   await store.recordKnowledgeGap({ businessId: business.id, versionId: metadata.configuration_version_id,
     serviceId: input.service_id ?? null, reason: input.reason.toUpperCase() as KnowledgeGapReason, questionSummary, fingerprint });
-  return { ...metadata, status: 'logged' as const };
 }

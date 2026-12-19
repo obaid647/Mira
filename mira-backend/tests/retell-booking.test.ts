@@ -16,10 +16,10 @@ function setup() {
     const startRaw = JSON.stringify({ name: 'get_business_information', args: {}, call: { call_id: callId, agent_id: 'agent-demo' } });
     const startTime = Date.now();
     await request(app).post('/api/retell/get-business-information').set('x-api-key', testEnv().API_KEY).set('x-retell-signature', `v=${startTime},d=${createHmac('sha256', testEnv().RETELL_API_KEY!).update(startRaw + startTime).digest('hex')}`).set('Content-Type', 'application/json').send(startRaw).expect(200);
-    const raw = JSON.stringify({ name: 'create_appointment', args, call: { call_id: callId, agent_id: 'agent-demo' } });
+    const raw = JSON.stringify({ name: 'commit_action', args, call: { call_id: callId, agent_id: 'agent-demo' } });
     const timestamp = Date.now();
     const signature = `v=${timestamp},d=${createHmac('sha256', testEnv().RETELL_API_KEY!).update(raw + timestamp).digest('hex')}`;
-    return request(app).post('/api/retell/create-appointment').set('x-api-key', testEnv().API_KEY)
+    return request(app).post('/api/retell/commit-action').set('x-api-key', testEnv().API_KEY)
       .set('x-retell-signature', signature).set('Content-Type', 'application/json').send(raw);
   };
   const service = new AppointmentService(store,calendar,lock,now);
@@ -173,7 +173,7 @@ describe('Persisted booking journal and recovery', () => {
     const { app, store, calendar } = setup();
     const raw = JSON.stringify(booking()), timestamp = Date.now();
     const signature = `v=${timestamp},d=${createHmac('sha256', testEnv().RETELL_API_KEY!).update(raw + timestamp).digest('hex')}`;
-    const result = await request(app).post('/api/retell/create-appointment').set('x-api-key', testEnv().API_KEY)
+    const result = await request(app).post('/api/retell/commit-action').set('x-api-key', testEnv().API_KEY)
       .set('x-retell-signature', signature).set('Content-Type', 'application/json').send(raw);
     expect(result.status).toBe(400); expect(store.attempts.size).toBe(0); expect(calendar.inserts).toBe(0);
   });

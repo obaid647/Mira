@@ -9,8 +9,7 @@
         "marketing_email",
         "timezone",
         "appointment_types",
-        "coverage_summary",
-        "human_transfer"
+        "coverage_summary"
       ],
       "description": "Omit this at startup or to refresh the business context. Select the approved field to retrieve for a specific question."
     }

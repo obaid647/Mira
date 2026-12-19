@@ -9,7 +9,7 @@ function setup() {
   const app = createApp({ env: testEnv(), store, calendar: new FakeCalendar(), lock: new MemoryLock(), logger: createLogger('silent'), now });
   const verify = async (service_query: string, agent_id = 'agent-demo') => {
     await signedTool(app, 'get_business_information').expect(200);
-    return signedTool(app, 'get_services', { service_query }, { call: { agent_id } });
+    return signedTool(app, 'resolve_service_request', { purpose: 'information', service_query }, { call: { agent_id } });
   };
   return { store, verify };
 }

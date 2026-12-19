@@ -11,12 +11,12 @@ function sources(service: Service) {
   return service.profile ? [{ sheet: 'Services' as const, row: service.profile.sourceRow }] : [];
 }
 
-function serviceSummary(service: Service) {
+export function serviceSummary(service: Service) {
   return { service_id: service.id, name: service.name, description: service.description,
     duration_minutes: service.durationMinutes, emergency_eligible: service.emergencyEligible, sources: sources(service) };
 }
 
-function serviceNotFound() {
+export function serviceNotFound() {
   return new AppError('SERVICE_NOT_FOUND', 'I could not verify that service.', 404);
 }
 
@@ -67,9 +67,7 @@ export function verifyServiceMatches(query: string, catalogue: Service[]) {
   return { status, matches: [...matches.values()], candidates: [...candidates.values()], unresolved };
 }
 
-export async function serviceDetails(store: Store, business: Business, ids: readonly string[], field?: ServiceDetailField) {
-  const metadata = publicationMetadata(business);
-  const services = await requireOfferedServices(store, business, ids);
+export function serviceDetails(services: Service[], field?: ServiceDetailField) {
   const details = services.map(service => {
     const values = { description: service.description, inclusions: service.profile?.inclusions,
       exclusions: service.profile?.exclusions, restrictions: service.profile?.restrictions };
@@ -77,5 +75,5 @@ export async function serviceDetails(store: Store, business: Business, ids: read
     return { service_id: service.id, name: service.name, status: facts.some(fact => fact.value) ? 'verified' : 'missing',
       facts, sources: sources(service) };
   });
-  return { ...metadata, status: details.some(detail => detail.status === 'verified') ? 'verified' : 'missing', details };
+  return { status: details.some(detail => detail.status === 'verified') ? 'verified' as const : 'missing' as const, results: details };
 }

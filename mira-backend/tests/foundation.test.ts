@@ -15,7 +15,7 @@ describe('Phase 1 foundation', () => {
     const info = vi.spyOn(logger, 'info'), error = vi.spyOn(logger, 'error');
     vi.spyOn(store, 'businessByAgent').mockRejectedValue(new Error('PRIVATE_DRIVER_VALUE'));
     const app = createApp({ env: testEnv(), store, calendar: new FakeCalendar(), lock: new MemoryLock(), logger, now });
-    await signedTool(app, 'get_services', { service_query: 'PRIVATE_CALLER_VALUE' });
+    await signedTool(app, 'resolve_service_request', { purpose: 'information', service_query: 'PRIVATE_CALLER_VALUE' });
     const logs = JSON.stringify([info.mock.calls, error.mock.calls]);
     expect(logs).not.toContain(testEnv().API_KEY); expect(logs).not.toContain('PRIVATE_DRIVER_VALUE'); expect(logs).not.toContain('PRIVATE_CALLER_VALUE');
   });

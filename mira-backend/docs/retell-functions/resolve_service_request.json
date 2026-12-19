@@ -1,0 +1,77 @@
+{
+  "type": "object",
+  "properties": {
+    "purpose": {
+      "type": "string",
+      "enum": [
+        "information",
+        "coverage",
+        "estimate",
+        "booking"
+      ],
+      "description": "Choose information, coverage, estimate, or booking for the current caller goal."
+    },
+    "service_query": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 500,
+      "description": "The work the caller requested. Preserve separate services, alternatives, and negations."
+    },
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Copy the service_id from each verified resolve_service_request match relevant to this request. Do not use candidate IDs."
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "country": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2}$"
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "postal_code": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9\\s-]*$"
+        }
+      },
+      "required": [
+        "country"
+      ],
+      "additionalProperties": false,
+      "description": "Supply the confirmed location as structured fields. Ask if the country or another needed field is missing."
+    },
+    "detail_field": {
+      "type": "string",
+      "enum": [
+        "description",
+        "inclusions",
+        "exclusions",
+        "restrictions",
+        "all"
+      ],
+      "description": "Select one approved detail field or all. Omit for basic service identification."
+    }
+  },
+  "required": [
+    "purpose"
+  ],
+  "additionalProperties": false,
+  "description": "Match the original service query once. Request only the needed details, coverage, or pricing. Use verified IDs only for a focused detail or coverage follow-up."
+}

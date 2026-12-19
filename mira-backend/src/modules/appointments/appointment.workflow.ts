@@ -7,6 +7,7 @@ import type { Calendar, CalendarEvent } from '../../integrations/google-calendar
 import { requireOfferedServices } from '../services/service.service.js';
 import { requirePublication } from '../configuration/configuration.policy.js';
 import { pricingAreaFingerprint } from '../pricing/pricing.service.js';
+import { normalizeLocation } from '../service-area/coverage.js';
 import { verifiedAreaExpiry } from '../service-area/service-area.service.js';
 import { findSlots, occupied, reserved, overlaps, validateSlot } from './availability.service.js';
 import { bookingLocationMatches, AppointmentService } from './appointment.service.js';
@@ -33,6 +34,10 @@ export async function appointmentResult(fn: () => Promise<Outcome>): Promise<Out
     if (error instanceof AppError && error.code === 'SLOT_UNAVAILABLE') return { status: 'booking_conflict' };
     throw error;
   }
+}
+function originalServices(appointment: Pick<Target, 'items' | 'service'>) {
+  return appointment.items.length ? appointment.items.map(item => ({ id: item.serviceId, name: item.name }))
+    : [{ id: appointment.service.id, name: appointment.service.name }];
 }
 const grantScope = (kind: ActionKind) => ({ CREATE_APPOINTMENT: 'create', RESCHEDULE_APPOINTMENT: 'reschedule', CANCEL_APPOINTMENT: 'cancel' })[kind];
 const sameIds = (a: string[], b: string[]) => digest([...a].sort()) === digest([...b].sort());
@@ -75,14 +80,20 @@ export class AppointmentWorkflow {
     });
     return {
       status: 'appointments',
-      appointments: rows.slice(0, 10).map(a => ({
-        appointment_id: a.id,
-        start: this.local(a.startTime),
-        end: this.local(a.endTime),
-        appointment_type: a.typeName,
-        services: a.items.length ? a.items.map(s => s.name) : [a.service.name],
-        status: a.actions.length ? 'pending' : 'confirmed'
-      })),
+      authorization: token,
+      expires_at: grant.authorizedUntil!.toISOString(),
+      appointments: rows.slice(0, 10).map(appointment => {
+        const services = originalServices(appointment);
+        return {
+          appointment_id: appointment.id,
+          start: this.local(appointment.startTime),
+          end: this.local(appointment.endTime),
+          appointment_type: appointment.typeName,
+          services: services.map(service => service.name),
+          service_ids: services.map(service => service.id),
+          status: appointment.actions.length ? 'pending' as const : 'confirmed' as const,
+        };
+      }),
       next_cursor: rows.length > 10 ? rows[9]!.id : null
     };
   }
@@ -141,24 +152,45 @@ export class AppointmentWorkflow {
     if (!expires) deny('stale_slot', 'service_area');
     return expires;
   }
+  private async assertOriginalScope(appointment: Target, scope: Scope) {
+    if (!sameIds(scope.serviceIds, originalServices(appointment).map(service => service.id)) || scope.typeId !== appointment.typeId)
+      deny('policy_restriction', 'original_service_scope');
+    if (scope.address !== (appointment.serviceAddress ?? undefined)) deny('policy_restriction', 'time_changes_only');
+    if (!this.business.publication?.serviceAreaCheck || !scope.area?.area_token) return;
+    const original = await this.db.appointmentAction.findFirst({
+      where: { id: appointment.bookingRequestId, businessId: this.business.id, kind: 'CREATE_APPOINTMENT' },
+      select: { slotId: true },
+    });
+    const slot = original?.slotId ? await this.db.appointmentSlot.findFirst({
+      where: { id: original.slotId, businessId: this.business.id }, select: { scope: true },
+    }) : null;
+    const stored = slotScope.safeParse(slot?.scope);
+    const location = stored.data?.area?.location;
+    if (!location) deny('staff_review_required', 'original_service_location_unavailable');
+    const originalLocation = normalizeLocation(location);
+    const confirmedLocation = normalizeLocation(scope.area.location);
+    if (Object.keys(originalLocation).some(key => {
+      const field = key as keyof typeof originalLocation;
+      return originalLocation[field] && originalLocation[field] !== confirmedLocation[field];
+    })) deny('policy_restriction', 'original_service_location');
+  }
   async search(input: SearchInput): Promise<Outcome> {
     if (!this.business.calendarId) throw calendarUnavailable();
     const grant = input.authorization ? await this.grant(input.authorization, undefined, input.appointment_id ? 'reschedule' : 'create') : null;
     if (this.business.publication?.verificationRequired && !grant) deny('verification_required');
     const a = input.appointment_id ? await this.target(input.appointment_id, (grant ?? deny('verification_required')).customerId) : undefined;
+    if (a) this.changePolicy(a, 'RESCHEDULE_APPOINTMENT');
+    const { t, scheduling, selected } = await this.policy(input.service_ids, input.appointment_type_id ?? a?.typeId ?? undefined);
+    const address = input.service_address ?? a?.serviceAddress ?? undefined;
+    if (t.location === 'on_site' && !address) deny('missing_information', 'service_address');
+    const scope = slotScope.parse({ typeId: t.appointment_type_id, serviceIds: [...input.service_ids].sort(), address, area: input.service_area });
+    if (a) await this.assertOriginalScope(a, scope);
+    const expiresAt = new Date(Math.min(+this.now() + 300000, this.areaExpiry(scope)));
     if (a) {
-      this.changePolicy(a, 'RESCHEDULE_APPOINTMENT');
       const event = await this.calendar.get(this.business, a.googleCalendarEventId);
       if (!event || !this.matches(event, a) || +event.start !== +a.startTime || +event.end !== +a.endTime || event.etag !== a.providerETag)
         deny('staff_review_required', 'calendar_event_changed');
-      if (!sameIds(input.service_ids, a.items.map(s => s.serviceId)) || (input.appointment_type_id && a.typeId !== input.appointment_type_id)) deny('policy_restriction');
     }
-    const { t, scheduling, selected } = await this.policy(input.service_ids, input.appointment_type_id ?? a?.typeId ?? undefined);
-    const address = input.service_address ?? a?.serviceAddress ?? undefined;
-    if (a && address !== (a.serviceAddress ?? undefined)) deny('policy_restriction', 'time_changes_only');
-    if (t.location === 'on_site' && !address) deny('missing_information', 'service_address');
-    const scope = slotScope.parse({ typeId: t.appointment_type_id, serviceIds: [...input.service_ids].sort(), address, area: input.service_area });
-    const expiresAt = new Date(Math.min(+this.now() + 300000, this.areaExpiry(scope)));
     const slots = await findSlots(this.store, this.calendar, scheduling, selected, input, this.now(), a);
     this.assertHeld();
     const saved = await this.db.$transaction(slots.map(slot => this.db.appointmentSlot.create({
@@ -196,6 +228,7 @@ export class AppointmentWorkflow {
     });
     if (!row) deny('stale_slot');
     const scope = slotScope.parse(row.scope);
+    if (a) await this.assertOriginalScope(a, scope);
     this.areaExpiry(scope);
     const policy = await this.policy(scope.serviceIds, scope.typeId);
     const interval = validateSlot(policy.scheduling, policy.selected, row.startTime, this.now());
@@ -274,7 +307,7 @@ export class AppointmentWorkflow {
       if (!customer) deny('verification_required');
     }
     if (s && !change) await this.estimate(input.estimate_id, s.scope, t);
-    const services = s ? s.services.map(x => ({ id: x.id, name: x.name })) : a!.items.map(x => ({ id: x.serviceId, name: x.name }));
+    const services = s ? s.services.map(x => ({ id: x.id, name: x.name })) : originalServices(a!);
     const location = t.location === 'at_business' ? this.business.address
       : t.location === 'on_site' ? s?.scope.address ?? a?.serviceAddress ?? '' : '';
     const recipient = change && a ? (await this.db.customer.findUnique({

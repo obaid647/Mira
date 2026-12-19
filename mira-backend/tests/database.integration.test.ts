@@ -386,13 +386,13 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await send(painting, 'get_business_information', { fact: 'hours' }, { call: { call_id: 'new-fact-call' } }).expect(409);
     expect((await send(painting, 'get_business_information', { fact: 'hours' }).expect(200)).body)
       .toMatchObject({ status: 'verified', value: { '1': [{ open: '09:00', close: '17:00' }] }, sources: [{ sheet: 'Business Hours' }] });
-    const paintService = (await send(painting, 'get_services', { service_query: 'bedroom repaint' }).expect(200)).body.matches[0];
-    const bikeService = (await send(bicycle, 'get_services', { service_query: 'bike tune-up' }).expect(200)).body.matches[0];
-    const cabinetService = (await send(painting, 'get_services', { service_query: 'cupboards' }).expect(200)).body.matches[0];
+    const paintService = (await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'bedroom repaint' }).expect(200)).body.matches[0];
+    const bikeService = (await send(bicycle, 'resolve_service_request', { purpose: 'information', service_query: 'bike tune-up' }).expect(200)).body.matches[0];
+    const cabinetService = (await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'cupboards' }).expect(200)).body.matches[0];
     expect(cabinetService.name).toBe('Cabinet Painting');
-    expect((await send(painting, 'get_services', { service_query: 'I want cabinets plus walls' }).expect(200)).body)
+    expect((await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'I want cabinets plus walls' }).expect(200)).body)
       .toMatchObject({ status: 'supported', matches: [{ service_id: cabinetService.service_id }, { service_id: paintService.service_id }] });
-    expect((await send(painting, 'get_services', { service_query: 'walls and deck work' }).expect(200)).body)
+    expect((await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'walls and deck work' }).expect(200)).body)
       .toMatchObject({ status: 'partial', matches: [{ service_id: paintService.service_id }], unresolved: [{ reason: 'unmatched' }] });
     expect(paintService).toMatchObject({ duration_minutes: null });
     expect(bikeService).toMatchObject({ duration_minutes: 30 });
@@ -403,14 +403,14 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect((await config.search(painting, 'FAQ02')).entries).toEqual([]);
     expect((await config.search(painting, 'FAQ02', 'S001')).entries).toHaveLength(1);
     const paintIds = [paintService.service_id], bikeIds = [bikeService.service_id];
-    await send(painting, 'get_service_details', { service_ids: paintIds }, { key: bicycle }).expect(401);
-    await send(painting, 'get_service_details', { service_ids: paintIds }, { call: { to_number: '+15195550191' } }).expect(401);
-    await send(painting, 'get_service_details', { service_ids: paintIds, business_id: bicycle }).expect(400);
-    await send(bicycle, 'get_service_details', { service_ids: paintIds }).expect(404);
-    expect((await send(painting, 'get_service_details', { service_ids: paintIds, field: 'inclusions' }).expect(200)).body)
-      .toMatchObject({ configuration_version_id: initialId, details: [{ facts: [{ value: 'Standard wall preparation.' }], sources: [{ sheet: 'Services', row: 2 }] }] });
-    expect((await send(bicycle, 'get_service_details', { service_ids: bikeIds, field: 'inclusions' }).expect(200)).body)
-      .toMatchObject({ configuration_version_id: otherId, details: [{ facts: [{ value: 'Safety inspection.' }] }] });
+    await send(painting, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds }, { key: bicycle }).expect(401);
+    await send(painting, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds }, { call: { to_number: '+15195550191' } }).expect(401);
+    await send(painting, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds, business_id: bicycle }).expect(400);
+    await send(bicycle, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds }).expect(404);
+    expect((await send(painting, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds }).expect(200)).body)
+      .toMatchObject({ configuration_version_id: initialId, details: { results: [{ facts: [{ value: 'Standard wall preparation.' }], sources: [{ sheet: 'Services', row: 2 }] }] } });
+    expect((await send(bicycle, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: bikeIds }).expect(200)).body)
+      .toMatchObject({ configuration_version_id: otherId, details: { results: [{ facts: [{ value: 'Safety inspection.' }] }] } });
     const preparation = { question: 'What preparation should I do?' };
     expect((await send(painting, 'search_business_knowledge', preparation).expect(200)).body)
       .toMatchObject({ status: 'verified', knowledge_version: 'v1-kb', results: [{ answer: 'Clear the walls.', sources: [{ question_id: 'FAQ01' }] }] });
@@ -421,18 +421,21 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect((await send(painting, 'search_business_knowledge', { question: 'What warranty is offered?' }).expect(200)).body)
       .toMatchObject({ status: 'missing', results: [{ answer: null, sources: [] }] });
     const location = { country: 'CA', region: 'ON', city: 'Example City', postal_code: 'N1A 1A1' };
-    const area = (await send(painting, 'verify_service_area', { ...location, service_ids: paintIds }).expect(200)).body;
+    const area = (await send(painting, 'resolve_service_request', { purpose: 'coverage', location, service_ids: paintIds }).expect(200)).body.coverage;
     expect(area).toMatchObject({ status: 'supported', results: [{ sources: [{ sheet: 'Service Areas', area_id: 'A001' }] }] });
-    expect((await send(painting, 'verify_service_area', { ...location, service_ids: [cabinetService.service_id] }).expect(200)).body)
+    expect((await send(painting, 'resolve_service_request', { purpose: 'coverage', location, service_ids: [cabinetService.service_id] }).expect(200)).body.coverage)
       .toMatchObject({ status: 'unsupported' });
-    expect((await send(bicycle, 'verify_service_area', { ...location, service_ids: bikeIds }).expect(200)).body.status).toBe('unavailable');
+    expect((await send(bicycle, 'resolve_service_request', { purpose: 'coverage', location, service_ids: bikeIds }).expect(200)).body.coverage.status).toBe('unavailable');
     const binding = { businessId: painting, callId: painting, versionId: initialId, revision: 1, serviceIds: paintIds, location };
-    expect(verifyAreaToken(area.area_token, areaSecret, binding, now())).toBe(true);
-    const gap = { reason: 'missing', service_id: paintService.service_id, question_summary: 'Do you offer a warranty?' };
-    await Promise.all([send(painting, 'log_knowledge_gap', gap).expect(200), send(painting, 'log_knowledge_gap', gap, { app: peer }).expect(200)]);
-    await send(bicycle, 'log_knowledge_gap', gap).expect(404);
+    expect(verifyAreaToken(area.service_area.area_token, areaSecret, binding, now())).toBe(true);
+    const gap = { service_ids: paintIds, question: 'Do you offer a warranty?' };
+    await Promise.all([send(painting, 'search_business_knowledge', gap).expect(200), send(painting, 'search_business_knowledge', gap, { app: peer }).expect(200)]);
+    await send(bicycle, 'search_business_knowledge', gap).expect(404);
     const gapRepository = new KnowledgeRepository(db2.prisma);
-    expect(await gapRepository.listGaps(painting, 50)).toMatchObject([{ versionId: initialId, questionSummary: gap.question_summary }]);
+    const gaps = await gapRepository.listGaps(painting, 50);
+    expect(gaps.filter(g => g.questionSummary === gap.question)).toEqual([
+      expect.objectContaining({ versionId: initialId, serviceId: paintService.service_id, reason: 'MISSING' }),
+    ]);
     expect(await gapRepository.listGaps(bicycle, 50)).toEqual([]);
     await expect(db1.prisma.knowledgeGap.create({ data: { businessId: bicycle, versionId: otherId, serviceId: paintService.service_id,
       reason: 'MISSING', fingerprint: 'foreign-key-test' } })).rejects.toThrow();
@@ -451,7 +454,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const prepared=await send(bicycle,'prepare_action',{action:'CREATE_APPOINTMENT',request_id:'visit',slot_id:available.body.available_slots[0].slot_id,
       customer_name:'Example Caller',customer_phone:'+15195550123'},{call:{transcript_object:[]}}).expect(200);
     const token={action_token:prepared.body.action_token};
-    const booked=await send(bicycle,'create_appointment',token,{call:{transcript_object:[{role:'agent',content:prepared.body.question},{role:'user',content:'Yes'}]}}).expect(200);
+    const booked=await send(bicycle,'commit_action',token,{call:{transcript_object:[{role:'agent',content:prepared.body.question},{role:'user',content:'Yes'}]}}).expect(200);
     expect(booked.body.status).toBe('confirmed');
     expect(await db1.prisma.appointment.findUnique({ where: { id: booked.body.appointment_id } })).toMatchObject({ businessId: bicycle, serviceId: bikeService.service_id });
     await db1.prisma.bookingAttempt.update({ where: { businessId_bookingRequestId: { businessId: bicycle, bookingRequestId: prepared.body.action_token } }, data: { state: 'INSERTING' } });
@@ -469,14 +472,14 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(updates.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(updates.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'STALE_CONFIGURATION' } });
     const active = (await config.activeKnowledge(painting)).id;
-    await send(painting, 'get_services', { service_query: 'paint walls' }).expect(409);
+    await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'paint walls' }).expect(409);
     expect((await send(painting, 'get_business_information', {}, { call: { call_id: 'second-painting-call' } }).expect(200)).body.configuration_version_id).toBe(active);
     await config.activate(painting, initialId, active, 'operator-test', 'ROLLBACK');
-    await send(painting, 'get_services', { service_query: 'paint walls' }).expect(409);
+    await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'paint walls' }).expect(409);
     expect((await send(painting, 'get_business_information').expect(200)).body.name).toBe('Example Painting');
-    expect(verifyAreaToken(area.area_token, areaSecret, { ...binding, revision: 3 }, now())).toBe(false);
+    expect(verifyAreaToken(area.service_area.area_token, areaSecret, { ...binding, revision: 3 }, now())).toBe(false);
     expect((await config.search(painting, 'FAQ01')).entries[0]?.answer).toBe('Clear the walls.');
-    expect((await send(painting, 'get_services', { service_query: 'paint walls' }).expect(200)).body.matches[0].service_id).toBe(paintService.service_id);
+    expect((await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'paint walls' }).expect(200)).body.matches[0].service_id).toBe(paintService.service_id);
     expect(await db1.prisma.configurationActivation.count({ where: { businessId: painting } })).toBe(3);
     const invalid = fixtureRows('painting', 'broken');
     invalid.Pricing![1]![7] = '=1+2';
@@ -561,19 +564,19 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       return versionId;
     };
     const match = async (businessId: string, query: string) => {
-      const { body } = await send(businessId, 'get_services', { service_query: query }).expect(200);
+      const { body } = await send(businessId, 'resolve_service_request', { purpose: 'information', service_query: query }).expect(200);
       expect(body.status).toBe('supported');
       return { service_query: query, service_ids: body.matches.map(({ service_id }: { service_id: string }) => service_id) as string[] };
     };
     const area = async (businessId: string, service_ids: string[], city = 'Example City', callId?: string, region = 'ON') => {
       const location = { country: 'CA', region, city };
-      const { body } = await send(businessId, 'verify_service_area', { ...location, service_ids }, { callId }).expect(200);
-      expect(body.status).toBe('supported');
-      return { location, area_token: body.area_token as string };
+      const { body } = await send(businessId, 'resolve_service_request', { purpose: 'coverage', location, service_ids }, { callId }).expect(200);
+      expect(body.coverage.status).toBe('supported');
+      return body.coverage.service_area as { location: typeof location; area_token: string };
     };
-    const context = async (id: string, args: object) => {
-      const { body } = await send(id, 'get_pricing_requirements', args).expect(200);
-      const result = requirementsResponse.parse(body);
+    const context = async (id: string, service_query: string, location?: object) => {
+      const { body } = await send(id, 'resolve_service_request', { purpose: 'estimate', service_query, location }).expect(200);
+      const result = requirementsResponse.parse(body.pricing);
       if (result.status !== 'requirements_available') throw new Error(JSON.stringify(result));
       return result;
     };
@@ -585,7 +588,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const h=pricingHarness(),id='upgrade-painting';
     await h.setup(id,'painting');
     const walls=await h.match(id,'walls'),service_area=await h.area(id,walls.service_ids);
-    const context=await h.context(id,{...walls,service_area});
+    const context=await h.context(id, walls.service_query, service_area.location);
     const result=await h.send(id,'calculate_estimate',{pricing_context_id:context.pricing_context_id,service_area,
       service_ids:walls.service_ids,estimate_request_id:'upgrade',inputs:[{service_id:walls.service_ids[0],fields:[{field_id:'wall_area',unit:'sq_ft_wall',value:'416'}]}]}).expect(200);
     expect(result.body.status).toBe('estimated');
@@ -598,7 +601,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await h.setup(painting, 'painting', true, true);
     await h.setup(bicycle, 'bicycle', true, true);
     const walls = await h.match(painting, 'walls'), service_area = await h.area(painting, walls.service_ids);
-    const context = await h.context(painting, { ...walls, service_area });
+    const context = await h.context(painting, walls.service_query, service_area.location);
     const result = await h.send(painting, 'calculate_estimate', { pricing_context_id: context.pricing_context_id, service_area,
       service_ids: walls.service_ids, estimate_request_id: 'staff-estimate',
       inputs: [{ service_id: walls.service_ids[0], fields: [{ field_id: 'wall_area', unit: 'sq_ft_wall', value: '416' }] }],
@@ -608,7 +611,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect((await h.send(bicycle, 'prepare_action', input, { turns: [] }).expect(200)).body)
       .toMatchObject({ status: 'policy_restriction', reason: 'invalid_reference' });
     const proposal = (await h.send(painting, 'prepare_action', input, { turns: [] }).expect(200)).body;
-    const created = (await h.send(painting, 'request_crew_followup', { action_token: proposal.action_token }, {
+    const created = (await h.send(painting, 'commit_action', { action_token: proposal.action_token }, {
       turns: [{ role: 'agent', content: proposal.question }, { role: 'user', content: 'Yes' }],
     }).expect(200)).body;
     expect(created).toMatchObject({ status: 'followup_recorded', notification_status: 'queue_only', callback_available: false });
@@ -616,21 +619,26 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       .toMatchObject({ businessId: painting, estimateId: result.body.estimate_id });
   });
 
-  it('uses the same Cambridge Painting coverage proof in pricing contexts across province aliases', async () => {
+  it('resolves Cambridge coverage and returns the same estimate in two calls', async () => {
     const h = pricingHarness(), painting = 'cambridge-cover-estimate';
     await h.setup(painting, 'painting', true, false, 'Cambridge');
-    const walls = await h.match(painting, 'walls');
-    const full = await h.area(painting, walls.service_ids, 'Cambridge', undefined, 'Ontario');
-    const abbreviated = await h.area(painting, walls.service_ids, 'Cambridge');
-    expect(full.area_token).toBe(abbreviated.area_token);
-    const context = await h.context(painting, { ...walls, service_area: full });
+    const resolved = (await h.send(painting, 'resolve_service_request', {
+      purpose: 'estimate', service_query: 'walls', location: { country: 'CA', region: 'Ontario', city: 'Cambridge' },
+    }).expect(200)).body;
+    expect(resolved).toMatchObject({
+      status: 'supported', coverage: { status: 'supported' }, pricing: { status: 'requirements_available' },
+    });
+    const [service_id] = resolved.matches.map((match: { service_id: string }) => match.service_id);
+    const evidence = resolved.coverage.service_area;
     const quote = (await h.send(painting, 'calculate_estimate', {
-      pricing_context_id: context.pricing_context_id, service_ids: walls.service_ids, service_area: abbreviated,
-      estimate_request_id: 'cambridge-coverage', inputs: [{ service_id: walls.service_ids[0], fields: [
+      pricing_context_id: resolved.pricing.pricing_context_id, service_ids: [service_id],
+      service_area: { ...evidence, location: { ...evidence.location, region: 'ON' } },
+      estimate_request_id: 'cambridge-coverage', inputs: [{ service_id, fields: [
         { field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' },
       ] }],
     }).expect(200)).body;
     expect(quote).toMatchObject({ status: 'estimated', total_low: '624.00', total_high: '1040.00' });
+    expect(await db1.prisma.pricingContext.count({ where: { businessId: painting } })).toBe(1);
   });
 
   it('prices the full painting project, persists exact amounts and retries once across connections', async () => {
@@ -640,20 +648,18 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const cabinets = await h.match(paint, 'cupboards');
     const combined = await h.match(paint, 'walls and cupboards');
     const area = await h.area(paint, combined.service_ids);
-    const requirements = { ...combined, service_area: area };
-    const noArea = await h.send(paint, 'get_pricing_requirements', combined).expect(200);
-    expect(noArea.body.status).toBe('service_area_verification_required');
-    expect((await h.send(paint, 'get_pricing_requirements', { ...combined,
-      service_area: { location: { ...area.location, city: 'Unsupported City' } } }).expect(200)).body)
+    const resolve = (service_query: string, location?: object) =>
+      h.send(paint, 'resolve_service_request', { purpose: 'estimate', service_query, location }).expect(200);
+    const noArea = await resolve(combined.service_query);
+    expect(noArea.body.coverage).toMatchObject({ status: 'missing_location', missing_fields: ['country'] });
+    expect(noArea.body.pricing.status).toBe('service_area_verification_required');
+    expect((await resolve(combined.service_query, { ...area.location, city: 'Unsupported City' })).body.pricing)
       .toMatchObject({ status: 'manual_quote_required', reason: 'service_area_requires_staff_assessment' });
     const wallArea = await h.area(paint, walls.service_ids);
-    expect((await h.send(paint, 'get_pricing_requirements', { ...requirements, service_area: wallArea }).expect(200)).body.status)
-      .toBe('service_area_verification_required');
-    expect((await h.send(paint, 'get_pricing_requirements', { ...requirements, service_query: 'walls or cupboards' }).expect(200)).body.status)
-      .toBe('ambiguous_service');
-    expect((await h.send(paint, 'get_pricing_requirements', { ...requirements, service_query: 'walls and deck work' }).expect(200)).body.status)
-      .toBe('unsupported_service');
-    const prepared = await h.context(paint, requirements);
+    await h.send(paint, 'resolve_service_request', { purpose: 'estimate', service_ids: walls.service_ids, location: wallArea.location }).expect(400);
+    expect((await resolve('walls or cupboards', area.location)).body.pricing.status).toBe('ambiguous_service');
+    expect((await resolve('walls and deck work', area.location)).body.pricing.status).toBe('unsupported_service');
+    const prepared = await h.context(paint, combined.service_query, area.location);
     expect(prepared).toMatchObject({ configuration_version: 'v1', publication_revision: 1, workbook_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(JSON.stringify(prepared)).not.toContain('99999');
     expect(prepared.services.find(service => service.name === 'Cabinet Painting')?.fields).toMatchObject([
@@ -698,7 +704,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       .expect(({ body }) => expect(body).toMatchObject({ status: 'stale_context', reason: 'service_location_changed' }));
     const exterior = await h.match(paint, 'outside painting');
     const exteriorArea = await h.area(paint, exterior.service_ids);
-    const exteriorContext = await h.context(paint, { ...exterior, service_area: exteriorArea });
+    const exteriorContext = await h.context(paint, exterior.service_query, exteriorArea.location);
     await h.send(paint, 'calculate_estimate', {
       pricing_context_id: exteriorContext.pricing_context_id, service_ids: exterior.service_ids, service_area: exteriorArea,
       estimate_request_id: 'needs-staff', inputs: [{ service_id: exterior.service_ids[0], fields: [
@@ -714,18 +720,17 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const h = pricingHarness(), traffic = 'estimate-traffic', bicycle = 'estimate-bicycle', disabled = 'estimate-disabled';
     await h.setup(traffic, 'painting'); await h.setup(bicycle, 'bicycle'); await h.setup(disabled, 'bicycle', false);
     const walls = await h.match(traffic, 'walls');
-    const paintContext = await h.context(traffic, { ...walls, service_area: await h.area(traffic, walls.service_ids) });
+    const paintContext = await h.context(traffic, walls.service_query, (await h.area(traffic, walls.service_ids)).location);
     const tune = await h.match(bicycle, 'bike tune-up');
-    const bikeContext = await h.context(bicycle, tune);
+    const bikeContext = await h.context(bicycle, tune.service_query);
     const noPrice = await h.match(disabled, 'bike tune-up');
     const manualProject = await h.match(bicycle, 'cracked frame');
     const disabledService = await h.match(bicycle, 'vintage restoration');
-    await h.send(disabled, 'get_pricing_requirements', noPrice).expect(200).expect(({ body }) => expect(body.status).toBe('estimates_disabled'));
-    await h.send(bicycle, 'get_pricing_requirements', disabledService).expect(200).expect(({ body }) => expect(body.status).toBe('estimates_disabled'));
-    await h.send(bicycle, 'get_pricing_requirements', manualProject).expect(200).expect(({ body }) => expect(body.status).toBe('manual_quote_required'));
-    await h.send(bicycle, 'get_pricing_requirements', { ...tune, service_ids: walls.service_ids }).expect(200)
-      .expect(({ body }) => expect(body.status).toBe('unsupported_service'));
-    await h.send(bicycle, 'get_pricing_requirements', tune, { key: traffic }).expect(401);
+    await h.send(disabled, 'resolve_service_request', { purpose: 'estimate', service_query: noPrice.service_query }).expect(200).expect(({ body }) => expect(body.pricing.status).toBe('estimates_disabled'));
+    await h.send(bicycle, 'resolve_service_request', { purpose: 'estimate', service_query: disabledService.service_query }).expect(200).expect(({ body }) => expect(body.pricing.status).toBe('estimates_disabled'));
+    await h.send(bicycle, 'resolve_service_request', { purpose: 'estimate', service_query: manualProject.service_query }).expect(200).expect(({ body }) => expect(body.pricing.status).toBe('manual_quote_required'));
+    await h.send(bicycle, 'resolve_service_request', { purpose: 'estimate', service_query: tune.service_query, service_ids: walls.service_ids }).expect(400);
+    await h.send(bicycle, 'resolve_service_request', { purpose: 'estimate', service_query: tune.service_query }, { key: traffic }).expect(401);
     await request(h.buildApp()).post('/api/retell/calculate-estimate').set('x-api-key', bicycle).send({}).expect(401);
     const args = { pricing_context_id: bikeContext.pricing_context_id, service_ids: tune.service_ids, estimate_request_id: 'quote',
       inputs: [{ service_id: tune.service_ids[0], fields: [{ field_id: 'quantity', value: '1.5', unit: 'hour' }] }] };
@@ -753,7 +758,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     const original = await h.setup(paint, 'painting');
     const scope = await h.match(paint, 'walls');
     const area = await h.area(paint, scope.service_ids);
-    const prepared = await h.context(paint, { ...scope, service_area: area });
+    const prepared = await h.context(paint, scope.service_query, area.location);
     const args = { pricing_context_id: prepared.pricing_context_id, service_ids: scope.service_ids, service_area: area,
       estimate_request_id: 'historical-quote', inputs: [{ service_id: scope.service_ids[0],
         fields: [{ field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' }] }] };
@@ -769,7 +774,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     h.setClock(new Date(now().getTime() + 5 * 60_000));
     await h.send(paint, 'calculate_estimate', args).expect(200).expect(({ body }) => expect(body.status).toBe('stale_context'));
     const newArea = await h.area(paint, scope.service_ids);
-    const current = await h.context(paint, { ...scope, service_area: newArea });
+    const current = await h.context(paint, scope.service_query, newArea.location);
     const old = { ...args, service_area: newArea, pricing_context_id: current.pricing_context_id, estimate_request_id: 'old-context' };
     const update = await h.stage(paint, pricingRows('painting', 'v2', '2.00'));
     const newer = await h.publish(paint, update, original);
@@ -777,7 +782,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await h.send(paint, 'get_business_information').expect(200);
     await h.send(paint, 'calculate_estimate', old).expect(200).expect(({ body }) => expect(body.status).toBe('stale_context'));
     const revisedArea = await h.area(paint, scope.service_ids);
-    const revised = await h.context(paint, { ...scope, service_area: revisedArea });
+    const revised = await h.context(paint, scope.service_query, revisedArea.location);
     await h.send(paint, 'calculate_estimate', { ...old, service_area: revisedArea, pricing_context_id: revised.pricing_context_id }).expect(200)
       .expect(({ body }) => expect(body).toMatchObject({ total_low: '832.00', publication_revision: 2 }));
     await h.config.activate(paint, original, newer, 'operator-test', 'ROLLBACK');

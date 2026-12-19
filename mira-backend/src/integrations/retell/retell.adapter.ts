@@ -31,7 +31,7 @@ const transcriptDeliverySchema = z.array(z.object({
   metadata: z.object({ interrupted: z.boolean().optional(), is_backchannel: z.boolean().optional() }).nullish(),
   words: z.array(z.object({ start: wordTime, end: wordTime })).nullish(),
 }));
-const preparedActionTools = new Set(['prepare_action', 'create_appointment', 'reschedule_appointment', 'cancel_appointment', 'create_lead', 'request_crew_followup']);
+const preparedActionTools = new Set(['prepare_action', 'commit_action']);
 export async function verifySignature(req: RawRequest, env: Env): Promise<void> {
   const signature = req.get('x-retell-signature');
   const timestamp = /^v=(\d+),d=([a-f0-9]+)$/i.exec(signature ?? '')?.[1];

@@ -6,7 +6,7 @@ import { publicationMetadata, requirePublication } from '../configuration/config
 import { areaCheckAvailable } from '../service-area/coverage.js';
 import { estimatesAvailable } from '../pricing/pricing.policy.js';
 
-export const businessFacts = ['hours', 'public_contact', 'marketing_email', 'timezone', 'appointment_types', 'coverage_summary', 'human_transfer'] as const;
+export const businessFacts = ['hours', 'public_contact', 'marketing_email', 'timezone', 'appointment_types', 'coverage_summary'] as const;
 export type BusinessFact = typeof businessFacts[number];
 
 function contact(b: Business) {
@@ -60,7 +60,7 @@ function contactSources(values: ReturnType<typeof contact>) {
     ...(values.email ? ['public_email'] : [])]);
 }
 
-export function businessFact(b: Business, fact: Exclude<BusinessFact, 'human_transfer'>, confirmedSolicitor = false) {
+export function businessFact(b: Business, fact: BusinessFact, confirmedSolicitor = false) {
   const publication = requirePublication(b);
   const publicContact = contact(b);
   const marketingEmail = confirmedSolicitor && publication.communications?.marketingRedirection ? publication.marketingEmail : undefined;

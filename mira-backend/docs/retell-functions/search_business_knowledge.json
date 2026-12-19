@@ -16,11 +16,12 @@
         "minLength": 1,
         "maxLength": 128
       },
-      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+      "description": "Copy the service_id from each verified resolve_service_request match relevant to this request. Do not use candidate IDs."
     }
   },
   "required": [
     "question"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "description": "Look up one specific approved policy question. Mira records missing, conflicting, or unavailable answers."
 }

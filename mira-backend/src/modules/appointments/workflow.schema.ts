@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { serviceIds } from '../services/service.schema.js';
 import { area } from '../pricing/pricing.schema.js';
+import { routineIntents } from '../calls/reception-policy.js';
 import { phoneSchema } from '../../utils/phone.js';
 
 const id = z.uuid();
@@ -23,9 +24,19 @@ export const appointmentTools = {
     authorization: id.optional(),
     appointment_id: id.optional(),
   }),
-  start_appointment_verification: z.strictObject({ phone: phoneSchema }),
-  verify_appointment_customer: z.strictObject({ challenge_id: id }),
-  lookup_appointment: z.strictObject({ authorization: id, after: id.optional() }),
+  access_appointments: z.strictObject({
+    phone: phoneSchema.optional(),
+    challenge_id: id.optional(),
+    include_appointments: z.boolean().optional(),
+    authorization: id.optional(),
+    after: id.optional(),
+  }).refine(args => {
+    if (args.phone !== undefined) return args.challenge_id === undefined && args.include_appointments === undefined
+      && args.authorization === undefined && args.after === undefined;
+    if (args.challenge_id !== undefined) return args.include_appointments !== undefined && args.authorization === undefined
+      && args.after === undefined;
+    return args.authorization !== undefined && args.include_appointments === undefined;
+  }, 'Provide a phone number, a challenge with include_appointments, or a grant with an optional cursor.'),
   prepare_action: z.strictObject({
     action: z.enum([...actionKinds, ...staffActionKinds, 'WITHDRAW']),
     request_id: text(128),
@@ -42,10 +53,9 @@ export const appointmentTools = {
     service_location: text(500).optional(),
     reason: z.enum(staffReasons).optional(),
     urgency: z.enum(['unknown', 'routine', 'urgent']).optional(),
+    routine_intents: z.array(z.enum(routineIntents)).min(1).max(routineIntents.length).optional(),
   }),
-  create_appointment: z.strictObject({ action_token: id }),
-  reschedule_appointment: z.strictObject({ action_token: id }),
-  cancel_appointment: z.strictObject({ action_token: id }),
+  commit_action: z.strictObject({ action_token: id }),
   get_action_status: z.strictObject({ action_token: id }),
 };
 export type SearchInput = z.output<typeof appointmentTools.check_availability>;
@@ -93,12 +103,15 @@ export const outcome = z.discriminatedUnion('status', [
     ]) })) }),
   z.strictObject({
     status: z.literal('appointments'),
+    authorization: id,
+    expires_at: dateTime,
     appointments: z.array(z.strictObject({
       appointment_id: id,
       start: dateTime,
       end: dateTime,
       appointment_type: z.string().nullable(),
       services: z.array(z.string()),
+      service_ids: serviceIds,
       status: z.enum(['confirmed', 'pending'])
     })),
     next_cursor: id.nullable()

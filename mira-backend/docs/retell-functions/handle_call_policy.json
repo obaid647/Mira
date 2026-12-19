@@ -34,5 +34,5 @@
     "intents"
   ],
   "additionalProperties": false,
-  "description": "Record the current caller intents. Read any returned question verbatim and repeat with the same request ID and intents after the customer answers. Use a new request ID for a correction."
+  "description": "Apply live marketing, correction, safety, complaint, or human transfer policy. Read a returned confirmation question verbatim and retry with the same request ID and intents after the caller answers. Transfer only using a fresh transfer_available destination."
 }

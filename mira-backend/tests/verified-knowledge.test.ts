@@ -48,6 +48,17 @@ describe('Verified business knowledge', () => {
       sources: [{ question_id: 'FAQ02' }, { question_id: 'FAQ04' }] }] });
   });
 
+  it('records an unresolved scope alongside a verified answer from the same request', async () => {
+    const { app, addEntry, store } = setup();
+    addEntry({ questionId: 'FAQ01', answer: 'Credit cards accepted.', serviceId });
+    await signedTool(app, 'get_business_information').expect(200);
+    const args = { question: 'How can I pay?', service_ids: [serviceId, 'drain-cleaning'] };
+    const result = await signedTool(app, 'search_business_knowledge', args).expect(200);
+    expect(result.body.results).toMatchObject([{ service_id: serviceId, status: 'verified' },
+      { service_id: 'drain-cleaning', status: 'missing', answer: null }]);
+    expect([...store.gaps.values()]).toMatchObject([{ serviceId: 'drain-cleaning', reason: 'MISSING' }]);
+  });
+
   it('keeps closed and unknown days distinct and excludes calendar settings from facts', async () => {
     const { app, business } = setup();
     business.operatingHours = { '1': [{ open: '09:00', close: '17:00' }], '2': [] };
@@ -78,10 +89,10 @@ describe('Verified business knowledge', () => {
   it('deduplicates caller-safe gaps and discards personalized summaries', async () => {
     const { app, store } = setup();
     await signedTool(app, 'get_business_information').expect(200);
-    const safe = { reason: 'missing', question_summary: 'Do you offer a warranty?' };
-    await signedTool(app, 'log_knowledge_gap', safe).expect(200);
-    await signedTool(app, 'log_knowledge_gap', safe).expect(200);
-    await signedTool(app, 'log_knowledge_gap', { ...safe, question_summary: 'When is my appointment at 42 Sample Street?' }).expect(200);
+    const safe = { question: 'Do you offer a warranty?' };
+    await signedTool(app, 'search_business_knowledge', safe).expect(200);
+    await signedTool(app, 'search_business_knowledge', safe).expect(200);
+    await signedTool(app, 'search_business_knowledge', { ...safe, question: 'When is my appointment at 42 Sample Street?' }).expect(200);
     expect([...store.gaps.values()].map(gap => gap.questionSummary)).toEqual(['Do you offer a warranty?', null]);
     expect(sanitizeQuestionSummary('When is jane smith’s appointment?')).toBeNull();
     expect(sanitizeQuestionSummary('Do you offer a warranty? example@example.test')).toBe('Do you offer a warranty?');
@@ -117,9 +128,9 @@ describe('Service area verification', () => {
     const { app, store } = setup();
     store.serviceRecords[1]!.profile = { externalId: 'drain', sourceRow: 3 };
     await signedTool(app, 'get_business_information').expect(200);
-    const result = await signedTool(app, 'verify_service_area', { ...location, service_ids: [serviceId, 'drain-cleaning'] }).expect(200);
-    expect(result.body.status).toBe('supported');
-    const token: string = result.body.area_token;
+    const result = await signedTool(app, 'resolve_service_request', { purpose: 'coverage', location, service_ids: [serviceId, 'drain-cleaning'] }).expect(200);
+    expect(result.body.coverage.status).toBe('supported');
+    const token: string = result.body.coverage.service_area.area_token;
     expect(token).not.toContain('Example City');
     const binding = { businessId, versionId, revision: 1, callId: 'call-test', serviceIds: ['drain-cleaning', serviceId],
       location: { ...location, city: 'example city', postal_code: 'a1a-2b2' } };

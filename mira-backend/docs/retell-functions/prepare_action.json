@@ -29,7 +29,7 @@
       "type": "string",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Copy the verified appointment selection from lookup_appointment."
+      "description": "Copy the verified appointment selection from access_appointments."
     },
     "authorization": {
       "type": "string",
@@ -82,7 +82,7 @@
         "minLength": 1,
         "maxLength": 128
       },
-      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+      "description": "Copy the service_id from each verified resolve_service_request match relevant to this request. Do not use candidate IDs."
     },
     "service_location": {
       "type": "string",
@@ -114,6 +114,23 @@
         "urgent"
       ],
       "description": "Verified caller information for urgency."
+    },
+    "routine_intents": {
+      "minItems": 1,
+      "maxItems": 6,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "customer_service",
+          "existing_customer",
+          "new_service_inquiry",
+          "appointment",
+          "supplier_or_partner",
+          "unknown"
+        ]
+      },
+      "description": "Optionally record routine customer intents for this proposal. Live policy decisions use handle_call_policy."
     }
   },
   "required": [
@@ -121,5 +138,5 @@
     "request_id"
   ],
   "additionalProperties": false,
-  "description": "Prepare the exact appointment, lead or staff follow-up. Ask optional sms_questions separately in order, then read question verbatim and wait for a direct, complete affirmative reply. If interrupted or unclear, repeat the full question with the same token. Use WITHDRAW if the caller refuses the action or changes its details."
+  "description": "Prepare the exact appointment, lead or staff follow-up. Ask optional sms_questions separately in order, then read question verbatim and wait for clear direct assent, including conversational assent such as \"sounds good\". If interrupted or unclear, repeat the full question with the same token. Use WITHDRAW if the caller refuses the action or changes its details."
 }

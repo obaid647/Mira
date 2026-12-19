@@ -9,7 +9,7 @@
         "appointment_updates",
         "reminders"
       ],
-      "description": "Verified caller information for purpose."
+      "description": "Choose information, coverage, estimate, or booking for the current caller goal."
     },
     "authorization": {
       "type": "string",

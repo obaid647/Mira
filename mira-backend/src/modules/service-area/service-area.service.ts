@@ -1,7 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { Business, CallContext, Store } from '../../types/domain.js';
-import { publicationMetadata, requirePublication } from '../configuration/configuration.policy.js';
-import { requireOfferedServices } from '../services/service.service.js';
+import type { Business, CallContext, Service } from '../../types/domain.js';
+import { requirePublication } from '../configuration/configuration.policy.js';
 import { areaCheckAvailable, evaluateCoverage, normalizeLocation, type ServiceLocation } from './coverage.js';
 
 const lifetimeMs = 5 * 60 * 1000;
@@ -37,19 +36,18 @@ export function verifyAreaToken(token: string, secret: string, binding: AreaBind
   return verifiedAreaExpiry(token, secret, binding, now) !== null;
 }
 
-export async function verifyServiceArea(store: Store, business: Business, context: CallContext,
-  serviceIds: string[], location: ServiceLocation, secret: string | undefined, now: Date) {
+export function verifyServiceArea(business: Business, context: CallContext,
+  services: Service[], location: ServiceLocation | undefined, secret: string | undefined, now: Date) {
   const publication = requirePublication(business);
-  const metadata = publicationMetadata(business);
-  const services = await requireOfferedServices(store, business, serviceIds);
   if (!secret || !areaCheckAvailable(business, secret) || services.some(service => !service.profile)) {
-    return { ...metadata, status: 'unavailable' as const, results: [] };
+    return { status: 'unavailable' as const, results: [] };
   }
+  if (!location) return { status: 'missing_location' as const, missing_fields: ['country' as const], results: [] };
   const results = services.map(service => ({ service_id: service.id,
     ...evaluateCoverage(publication.areas, service.profile!.externalId, location) }));
-  if (results.some(result => result.status === 'ambiguous')) return { ...metadata, status: 'ambiguous' as const, results };
-  if (results.some(result => result.status === 'unsupported')) return { ...metadata, status: 'unsupported' as const, results };
-  const token = issueAreaToken(secret, { businessId: business.id, callId: context.callId, versionId: publication.versionId,
-    revision: publication.revision, serviceIds, location }, now);
-  return { ...metadata, status: 'supported' as const, results, ...token };
+  if (results.some(result => result.status === 'ambiguous')) return { status: 'ambiguous' as const, missing_fields: [...new Set(results.flatMap(result => result.missing_fields))], results };
+  if (results.some(result => result.status === 'unsupported')) return { status: 'unsupported' as const, results };
+  const { area_token, expires_at } = issueAreaToken(secret, { businessId: business.id, callId: context.callId, versionId: publication.versionId,
+    revision: publication.revision, serviceIds: services.map(service => service.id), location }, now);
+  return { status: 'supported' as const, results, expires_at, service_area: { location, area_token } };
 }

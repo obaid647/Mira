@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { serviceLocation } from '../service-area/service-area.schema.js';
-import { serviceId, serviceIds, serviceInput } from '../services/service.schema.js';
+import { serviceId, serviceIds } from '../services/service.schema.js';
 
 const fieldId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/);
 export const area = z.strictObject({ location: serviceLocation, area_token: z.string().min(1).max(80).optional() });
@@ -10,14 +10,12 @@ const inputField = z.strictObject({
   value: rawValue.describe('Copy the caller value. Send decimals as plain strings, booleans as booleans, and explicitly unknown values as null.'),
   unit: fieldId.optional().describe('For a quantity, copy the configured unit only if it matches the caller’s measurement.'),
 });
-export const pricingRequirementsInput = serviceInput.extend({ service_ids: serviceIds, service_area: area.optional() });
 export const calculateEstimateInput = z.strictObject({
   pricing_context_id: z.uuid(), service_ids: serviceIds,
   estimate_request_id: z.string().trim().min(1).max(128),
   inputs: z.array(z.strictObject({ service_id: serviceId, fields: z.array(inputField).max(100) })).max(8),
   service_area: area.optional(),
 });
-export type PricingRequirementsInput = z.output<typeof pricingRequirementsInput>;
 export type CalculateEstimateInput = z.output<typeof calculateEstimateInput>;
 export type AreaEvidence = z.output<typeof area>;
 

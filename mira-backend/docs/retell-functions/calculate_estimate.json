@@ -5,7 +5,7 @@
       "type": "string",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Copy the unexpired ID from get_pricing_requirements for this exact scope. Refresh it if scope, location, or publication changes."
+      "description": "Copy the unexpired ID from resolve_service_request pricing section for this exact scope. Refresh it if scope, location, or publication changes."
     },
     "service_ids": {
       "minItems": 1,
@@ -16,7 +16,7 @@
         "minLength": 1,
         "maxLength": 128
       },
-      "description": "Copy the service_id from each verified get_services match relevant to this request. Do not use candidate IDs."
+      "description": "Copy the service_id from each verified resolve_service_request match relevant to this request. Do not use candidate IDs."
     },
     "estimate_request_id": {
       "type": "string",
@@ -124,7 +124,7 @@
         "location"
       ],
       "additionalProperties": false,
-      "description": "If required, copy the successful verify_service_area token and the exact confirmed location for the complete project scope."
+      "description": "If required, copy the successful resolve_service_request coverage token and the exact confirmed location for the complete project scope."
     }
   },
   "required": [

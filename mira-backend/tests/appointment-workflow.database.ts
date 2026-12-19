@@ -102,7 +102,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     };
     const version = await publish('v1');
     await send('get_business_information').expect(200);
-    const match = await send('get_services', { service_query: industry === 'bicycle' ? 'bike tune-up' : 'walls' }).expect(200);
+    const match = await send('resolve_service_request', { purpose: 'information', service_query: industry === 'bicycle' ? 'bike tune-up' : 'walls' }).expect(200);
     const serviceIds = match.body.matches.map((s: { service_id: string }) => s.service_id);
     const search = (args: object = {}, call = id) => send('check_availability', {
       service_ids: serviceIds,
@@ -118,7 +118,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       slot_id: slot,
       ...args
     }, turns, call);
-    const execute = (tool: string, p: Prepared, call = id, server = app, sms: string[] = []) => send(tool,
+    const execute = (p: Prepared, call = id, server = app, sms: string[] = []) => send('commit_action',
       { action_token: p.action_token }, [
         ...(p.sms_questions ?? []).filter(q => sms.includes(q.purpose)).flatMap(q => affirmative(q.question)), ...affirmative(p.question),
       ], call, server);
@@ -135,12 +135,12 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const book = async (index = 0, customerPhone = phone) => {
       const slots = (await search().expect(200)).body.available_slots;
       const p = (await prepare(slots[index].slot_id, { customer_phone: customerPhone }).expect(200)).body;
-      const result = (await execute('create_appointment', p).expect(200)).body;
+      const result = (await execute(p).expect(200)).body;
       expect(result.status).toBe('confirmed');
       return result;
     };
     let consentSequence = 0;
-    const start = (number = phone, call = id, consent = ++consentSequence) => send('start_appointment_verification', { phone: number }, [
+    const start = (number = phone, call = id, consent = ++consentSequence) => send('access_appointments', { phone: number }, [
       { role: 'user', content: `Verification request ${consent}` },
       ...affirmative('May I send a verification text to the number ending in ' + number.slice(-4) + '?'),
     ], call);
@@ -159,7 +159,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const verify = async (call = id, number = phone) => {
       const challenge = (await start(number, call).expect(200)).body.challenge_id;
       await confirmLink(await waitForLink(challenge)).expect(200);
-      const r = await send('verify_appointment_customer', { challenge_id: challenge }, [], call).expect(200);
+      const r = await send('access_appointments', { include_appointments: false, challenge_id: challenge }, [], call).expect(200);
       expect(r.body.status).toBe('verified');
       return r.body.authorization as string;
     };
@@ -206,18 +206,18 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const slotA = optionsA.available_slots[0].slot_id;
     expect((await b.prepare(slotA)).body.status).toBe('stale_slot');
     const p = (await a.prepare(slotA, { request_id: 'same' })).body, q = (await b.prepare(optionsB.available_slots[0].slot_id, { request_id: 'same' })).body;
-    expect((await b.execute('create_appointment', p)).body.status).toBe('stale_action');
-    expect((await a.execute('cancel_appointment', p)).body.status).toBe('stale_action');
+    expect((await b.execute(p)).body.status).toBe('stale_action');
+    await a.send('commit_action', { action_token: p.action_token, kind: 'CANCEL_APPOINTMENT' }).expect(400);
     const createConflictCheck = vi.spyOn(a.calendar, 'busy');
-    const x = (await a.execute('create_appointment', p)).body, y = (await b.execute('create_appointment', q)).body;
+    const x = (await a.execute(p)).body, y = (await b.execute(q)).body;
     expect(x.status).toBe('confirmed');
     expect(y.status).toBe('confirmed');
     expect(createConflictCheck).toHaveBeenCalledTimes(1);
     const authA = await a.verify(), authB = await b.verify();
     const foreignChallenge = a.smsLink().hash.slice(1).split('.')[0];
-    expect((await b.send('verify_appointment_customer', { challenge_id: foreignChallenge })).body.status).toBe('invalid_verification');
-    expect((await b.send('lookup_appointment', { authorization: authA })).body.status).toBe('verification_required');
-    expect((await b.send('lookup_appointment', { authorization: authB })).body.appointments.map((v: { appointment_id: string }) => v.appointment_id)).toEqual([y.appointment_id]);
+    expect((await b.send('access_appointments', { include_appointments: false, challenge_id: foreignChallenge })).body.status).toBe('invalid_verification');
+    expect((await b.send('access_appointments', { authorization: authA })).body.status).toBe('verification_required');
+    expect((await b.send('access_appointments', { authorization: authB })).body.appointments.map((v: { appointment_id: string }) => v.appointment_id)).toEqual([y.appointment_id]);
     expect((await b.send('prepare_action', { action: 'CANCEL_APPOINTMENT', appointment_id: x.appointment_id, authorization: authB, request_id: 'foreign' })).body.status).toBe('verification_required');
     expect(a.calendar.events.size).toBe(1);
     expect(b.calendar.events.size).toBe(1);
@@ -256,18 +256,18 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
   it('binds exact confirmation to one preparation, caller turn, call, expiry and unmodified payload', async () => {
     const h = await fixture(), slot = (await h.search()).body.available_slots[0].slot_id;
     const p = (await h.prepare(slot)).body;
-    expect((await h.send('create_appointment', { action_token: p.action_token })).body.status).toBe('confirmation_required');
-    await h.send('create_appointment', { action_token: p.action_token, confirmed: true }).expect(400);
-    await h.send('create_appointment', { action_token: p.action_token, appointment_start: '2026-10-12T11:00:00Z' }).expect(400);
+    expect((await h.send('commit_action', { action_token: p.action_token })).body.status).toBe('confirmation_required');
+    await h.send('commit_action', { action_token: p.action_token, confirmed: true }).expect(400);
+    await h.send('commit_action', { action_token: p.action_token, appointment_start: '2026-10-12T11:00:00Z' }).expect(400);
     const corrected = (await h.prepare(slot, { customer_name: 'Corrected Name' })).body;
-    expect((await h.execute('create_appointment', p)).body.status).toBe('withdrawn');
-    expect((await h.send('create_appointment', { action_token: corrected.action_token }, affirmative(p.question))).body)
+    expect((await h.execute(p)).body.status).toBe('withdrawn');
+    expect((await h.send('commit_action', { action_token: corrected.action_token }, affirmative(p.question))).body)
       .toMatchObject({ status: 'confirmation_required', action_token: corrected.action_token });
     const q = (await h.prepare(slot)).body;
     expect((await h.send('prepare_action', { action: 'WITHDRAW', request_id: 'withdraw', action_token: q.action_token })).body.status).toBe('withdrawn');
     const stale = (await h.prepare(slot)).body;
     h.clock.time = new Date(+h.clock.time + 300001);
-    expect((await h.execute('create_appointment', stale)).body.status).toBe('action_expired');
+    expect((await h.execute(stale)).body.status).toBe('action_expired');
     expect(h.calendar.inserts).toBe(0);
   });
   it('repeats an interrupted readback with the same token and books once after fresh confirmation', async () => {
@@ -276,7 +276,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const history = affirmative(earlier.question);
     const p = (await h.prepare(slot, { request_id: 'readback-retry' }, h.id, history)).body;
     const args = { action_token: p.action_token };
-    const execute = (turns: SignedTurns | null, server = h.app) => h.send('create_appointment', args, turns, h.id, server);
+    const execute = (turns: SignedTurns | null, server = h.app) => h.send('commit_action', args, turns, h.id, server);
     const pending = { status: 'confirmation_required', action_token: p.action_token };
     expect(p.question).toBe(earlier.question);
     expect((await execute(history).expect(200)).body).toMatchObject(pending);
@@ -309,14 +309,14 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     ]));
     for (const entry of diagnostics) {
       expect(entry).toEqual({ level: expect.any(Number), time: expect.any(Number), pid: expect.any(Number), hostname: expect.any(String),
-        msg: 'Prepared action confirmation failed', requestId: expect.any(String), tool: 'create_appointment', reason: expect.any(String) });
+        msg: 'Prepared action confirmation failed', requestId: expect.any(String), tool: 'commit_action', reason: expect.any(String) });
     }
   });
   it('retires a refused, corrected, or mismatched proposal even if a later request includes a clean readback', async () => {
     const h = await fixture(), slots = (await h.search()).body.available_slots;
     const prefix: Turns = [{ role: 'user', content: 'The first slot works.' }];
     const prepare = (slot = slots[0].slot_id, name = 'Fixture caller') => h.prepare(slot, { customer_name: name }, h.id, prefix);
-    const execute = (p: Prepared, turns: Turns) => h.send('create_appointment', { action_token: p.action_token }, turns).expect(200);
+    const execute = (p: Prepared, turns: Turns) => h.send('commit_action', { action_token: p.action_token }, turns).expect(200);
 
     const refused = (await prepare()).body;
     expect((await execute(refused, [...prefix, ...affirmative(refused.question, 'No, thanks.')])).body.status).toBe('withdrawn');
@@ -345,12 +345,12 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const updates = p.sms_questions![0]!.question;
     const reminder = p.sms_questions![1]!.question;
     const args = { action_token: p.action_token };
-    expect((await h.send('create_appointment', args, affirmative(updates)).expect(200)).body.status).toBe('confirmation_required');
+    expect((await h.send('commit_action', args, affirmative(updates)).expect(200)).body.status).toBe('confirmation_required');
     expect(await h.db.prisma.smsConsent.count({ where: { businessId: h.id } })).toBe(0);
 
     const turns = [...affirmative(updates.toUpperCase().replace(/\?$/, '.'), ' Yes, please! '),
       ...affirmative(reminder, 'No, thanks.'), ...affirmative(p.question, 'Sure.')];
-    const result = (await h.send('create_appointment', args, turns).expect(200)).body;
+    const result = (await h.send('commit_action', args, turns).expect(200)).body;
     expect(result.status).toBe('confirmed');
     expect(await h.db.prisma.smsConsent.findMany({ where: { businessId: h.id }, select: { purpose: true, granted: true } })).toEqual([
       { purpose: 'appointment_updates', granted: true },
@@ -368,12 +368,12 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       await insert(...args);
       throw Error('lost response');
     });
-    const first = await h.execute('create_appointment', a, h.id, h.app, ['appointment_updates']);
+    const first = await h.execute(a, h.id, h.app, ['appointment_updates']);
     expect(first.body.status).toBe('uncertain_outcome');
-    const [x, y] = await Promise.all([h.send('get_action_status', { action_token: a.action_token }, [], h.id, h.otherApp), h.execute('create_appointment', a)]);
+    const [x, y] = await Promise.all([h.send('get_action_status', { action_token: a.action_token }, [], h.id, h.otherApp), h.execute(a)]);
     expect(x.body.status).toBe('confirmed');
     expect(y.body).toEqual(x.body);
-    expect((await h.execute('create_appointment', b, other)).body.status).toBe('booking_conflict');
+    expect((await h.execute(b, other)).body.status).toBe('booking_conflict');
     expect(h.calendar.inserts).toBe(1);
     expect(await h.db.prisma.smsNotification.count({ where: { businessId: h.id, state: 'PENDING', eventKey: 'booking-confirmation' } })).toBe(1);
     expect(await h.db.prisma.appointmentChange.count({ where: { businessId: h.id } })).toBe(1);
@@ -384,10 +384,10 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const foreign = 'different-call';
     await h.send('get_business_information', {}, [], foreign);
     expect((await h.send('get_business_information')).body.capabilities.customer_verification).toBe(true);
-    expect((await h.send('start_appointment_verification', { phone })).body.status).toBe('missing_information');
+    expect((await h.send('access_appointments', { phone })).body.status).toBe('missing_information');
     const publicApp = h.launch(h.db, false);
     expect((await h.send('get_business_information', {}, [], h.id, publicApp)).body.capabilities.customer_verification).toBe(false);
-    expect((await h.send('start_appointment_verification', { phone }, [], h.id, publicApp)).body.status).toBe('staff_review_required');
+    expect((await h.send('access_appointments', { phone }, [], h.id, publicApp)).body.status).toBe('staff_review_required');
     await request(publicApp).get(appointmentVerificationPath).expect(404);
     expect(h.sender.sendSms).not.toHaveBeenCalled();
     const unknown = (await h.start(otherPhone)).body;
@@ -411,24 +411,24 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(page.headers['content-security-policy']).toContain("frame-ancestors 'none'");
     expect(page.text).toContain('Confirm verification');
     expect(page.text).not.toContain(token);
-    expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body.status).toBe('invalid_verification');
+    expect((await h.send('access_appointments', { include_appointments: false, challenge_id: c.challenge_id })).body.status).toBe('invalid_verification');
     const wrong = new URL(link);
     wrong.hash = c.challenge_id + '.' + 'A'.repeat(43);
     await h.confirmLink(wrong).expect(400);
     const confirmations = await Promise.all([h.confirmLink(link), h.confirmLink(link, h.otherApp)]);
     expect(confirmations.map(response => response.status).sort()).toEqual([200, 400]);
     expect(confirmations.find(response => response.status === 200)?.body).toEqual({ verified: true });
-    expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id }, [], foreign)).body.status).toBe('invalid_verification');
-    const grant = (await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body;
+    expect((await h.send('access_appointments', { include_appointments: false, challenge_id: c.challenge_id }, [], foreign)).body.status).toBe('invalid_verification');
+    const grant = (await h.send('access_appointments', { include_appointments: false, challenge_id: c.challenge_id })).body;
     expect(grant.status).toBe('verified');
-    expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body).toEqual(grant);
-    expect((await h.send('lookup_appointment', { authorization: grant.authorization }, [], foreign)).body.status).toBe('verification_required');
+    expect((await h.send('access_appointments', { include_appointments: false, challenge_id: c.challenge_id })).body).toEqual(grant);
+    expect((await h.send('access_appointments', { authorization: grant.authorization }, [], foreign)).body.status).toBe('verification_required');
     expect(h.logs.join('')).not.toContain(token);
     expect(h.logs.join('')).not.toContain(phone);
     expect(await h.db.prisma.smsNotification.count({ where: { businessId: h.id } })).toBe(0);
     h.clock.time = new Date(+h.clock.time + 600001);
-    expect((await h.send('verify_appointment_customer', { challenge_id: c.challenge_id })).body.status).toBe('invalid_verification');
-    expect((await h.send('lookup_appointment', { authorization: grant.authorization })).body.status).toBe('verification_required');
+    expect((await h.send('access_appointments', { include_appointments: false, challenge_id: c.challenge_id })).body.status).toBe('invalid_verification');
+    expect((await h.send('access_appointments', { authorization: grant.authorization })).body.status).toBe('verification_required');
   });
 
   it('rejects superseded, expired and undelivered links and preserves attempt limits', async () => {
@@ -441,7 +441,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const expired = await h.waitForLink(pending.challenge_id);
     h.clock.time = new Date(+h.clock.time + 300001);
     await h.confirmLink(expired).expect(400);
-    expect((await h.send('verify_appointment_customer', { challenge_id: pending.challenge_id })).body.status).toBe('invalid_verification');
+    expect((await h.send('access_appointments', { include_appointments: false, challenge_id: pending.challenge_id })).body.status).toBe('invalid_verification');
     const limited = (await h.start()).body;
     const active = await h.waitForLink(limited.challenge_id);
     const wrong = new URL(active);
@@ -454,7 +454,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(failed.status).toBe('verification_started');
     await vi.waitFor(() => expect(h.logs.join('')).toContain('VERIFICATION_SMS_FAILED'), { timeout: 5000 });
     await h.confirmLink(h.smsLink()).expect(400);
-    expect((await h.send('verify_appointment_customer', { challenge_id: failed.challenge_id })).body.status).toBe('invalid_verification');
+    expect((await h.send('access_appointments', { include_appointments: false, challenge_id: failed.challenge_id })).body.status).toBe('invalid_verification');
   });
 
   it('honors Twilio sender suppression even after affirmative verification consent', async () => {
@@ -471,22 +471,61 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     await smsLock.withLock(recipientResource(platformSender, phone), async () => {
       expect(h.sender.sendSms).not.toHaveBeenCalled();
     });
-    expect((await h.send('verify_appointment_customer', { challenge_id: challenge.challenge_id }).expect(200)).body.status).toBe('invalid_verification');
+    expect((await h.send('access_appointments', { include_appointments: false, challenge_id: challenge.challenge_id }).expect(200)).body.status).toBe('invalid_verification');
   });
+  it('consents, sends a link, and returns the first page on the third access request', async () => {
+    const h = await fixture('bicycle', { private: true });
+    const booked = await h.book();
+    const access = { phone };
+    const consent = await h.send('access_appointments', access).expect(200);
+    expect(consent.body).toEqual({ status: 'missing_information', reason: expect.stringMatching(/verification text/) });
+    expect(h.sender.sendSms).not.toHaveBeenCalled();
+    const challenge = await h.send('access_appointments', access, affirmative(consent.body.reason)).expect(200);
+    await h.confirmLink(await h.waitForLink(challenge.body.challenge_id)).expect(200);
+    const result = await h.send('access_appointments', {
+      challenge_id: challenge.body.challenge_id, include_appointments: true,
+    }).expect(200);
+    expect(result.body).toMatchObject({ status: 'appointments', authorization: expect.any(String), expires_at: expect.any(String),
+      appointments: [{ appointment_id: booked.appointment_id, service_ids: h.serviceIds }], next_cursor: null });
+    expect(result.body.appointments[0]).not.toHaveProperty('phone');
+    expect(result.body.appointments[0]).not.toHaveProperty('service_address');
+    expect(h.sender.sendSms).toHaveBeenCalledTimes(1);
+    for (const args of [{}, { phone, authorization: result.body.authorization }, { challenge_id: challenge.body.challenge_id },
+      { authorization: result.body.authorization, include_appointments: false }]) {
+      await h.send('access_appointments', args).expect(400);
+    }
+  });
+
   it('applies a Cambridge area proof to a confirmed appointment across equivalent province spellings', async () => {
-    const h = await fixture('painting', { area: true });
+    const h = await fixture('painting', { area: true, private: true });
     const location = { country: 'CA', region: 'ON', city: 'Cambridge', postal_code: 'N1R 1A1' };
     const evidence = { ...location, region: '  oNTARIO  ', city: '  CAMBRIDGE ', postal_code: 'n1r\t1a1' };
-    const verify = (fields: object) => h.send('verify_service_area', { service_ids: h.serviceIds, ...fields }).expect(200);
-    const long = (await verify(evidence)).body, short = (await verify(location)).body;
-    expect(long).toEqual(short);
+    const verify = (fields: object) => h.send('resolve_service_request', { purpose: 'coverage', service_ids: h.serviceIds, location: fields }).expect(200).then(r => r.body.coverage);
+    const long = await verify(evidence), short = await verify(location);
+    expect(long.service_area.area_token).toEqual(short.service_area.area_token);
     expect(long.status).toBe('supported');
-    expect((await verify({ ...location, city: 'Waterloo' })).body.status).toBe('unsupported');
-    expect((await verify({ ...location, postal_code: 'N2L 1A1' })).body.status).toBe('unsupported');
-    const slots = (await h.search({ service_area: { location, area_token: long.area_token } }).expect(200)).body;
+    expect((await verify({ ...location, city: 'Waterloo' })).status).toBe('unsupported');
+    expect((await verify({ ...location, postal_code: 'N2L 1A1' })).status).toBe('unsupported');
+    const slots = (await h.search({ service_area: { location, area_token: long.service_area.area_token } }).expect(200)).body;
     expect(slots.status).toBe('available');
     const action = (await h.prepare(slots.available_slots[0].slot_id).expect(200)).body;
-    expect((await h.execute('create_appointment', action).expect(200)).body.status).toBe('confirmed');
+    const booked = (await h.execute(action).expect(200)).body;
+    expect(booked.status).toBe('confirmed');
+    await h.db.prisma.appointmentServiceItem.deleteMany({ where: { appointmentId: booked.appointment_id, businessId: h.id } });
+    const authorization = await h.verify();
+    const appointment_id = booked.appointment_id;
+    const otherArea = await verify({ ...location, postal_code: 'N1R 2B2' });
+    expect(otherArea.status).toBe('supported');
+    expect((await h.search({ appointment_id, authorization, service_area: otherArea.service_area }).expect(200)).body)
+      .toMatchObject({ status: 'policy_restriction', reason: 'original_service_location' });
+    const sameArea = await verify(location);
+    const replacement = (await h.search({
+      appointment_id, authorization, date: '2026-10-19', service_area: sameArea.service_area,
+    }).expect(200)).body.available_slots[0];
+    const plan = (await h.send('prepare_action', { action: 'RESCHEDULE_APPOINTMENT',
+      request_id: 'move-original-scope', appointment_id, authorization, slot_id: replacement.slot_id,
+    }).expect(200)).body;
+    expect((await h.execute(plan).expect(200)).body).toMatchObject({ status: 'rescheduled', appointment_id });
     expect(h.calendar.events.size).toBe(1);
   });
 
@@ -495,7 +534,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect((await h.search()).body.status).toBe('verification_required');
     const unknown = (await h.start()).body;
     expect(unknown.status).toBe('verification_started');
-    expect((await h.send('verify_appointment_customer', { challenge_id: unknown.challenge_id })).body.status).toBe('invalid_verification');
+    expect((await h.send('access_appointments', { include_appointments: false, challenge_id: unknown.challenge_id })).body.status).toBe('invalid_verification');
     expect(h.sender.sendSms).not.toHaveBeenCalled();
     await h.db.prisma.customer.create({ data: { businessId: h.id, name: 'Existing customer', phoneNumber: phone } });
     h.clock.time = new Date(+h.clock.time + 61000);
@@ -503,20 +542,20 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const slots = (await h.search({ authorization })).body.available_slots;
     expect((await h.prepare(slots[0].slot_id, { authorization, customer_phone: otherPhone })).body.status).toBe('verification_required');
     const prepared = (await h.prepare(slots[0].slot_id, { authorization })).body;
-    expect((await h.execute('create_appointment', prepared)).body.status).toBe('confirmed');
+    expect((await h.execute(prepared)).body.status).toBe('confirmed');
   });
   it('preserves the original appointment on conflict, reconciles a move and a lost cancellation, and invalidates revision-bound notices', async () => {
     const h = await fixture('bicycle', { private: true });
     const original = await h.book(), another = await h.book(2);
     const authorization = await h.verify(), appointment_id = original.appointment_id;
-    expect((await h.send('lookup_appointment', { authorization })).body.appointments).toHaveLength(2);
+    expect((await h.send('access_appointments', { authorization })).body.appointments).toHaveLength(2);
     const fetch = () => h.db.prisma.appointment.findUniqueOrThrow({ where: { id: appointment_id } });
     const before = await fetch();
     const replacement = (await h.search({ authorization, appointment_id, date: '2026-10-19' })).body.available_slots[0];
     const prep = async (action: string, slot?: string) => (await h.send('prepare_action', { action, request_id: randomUUID(), authorization, appointment_id, slot_id: slot })).body;
     const refused = await prep('RESCHEDULE_APPOINTMENT', replacement.slot_id);
     h.calendar.busyIntervals.push({ start: new Date(replacement.start), end: new Date(replacement.end) });
-    expect((await h.execute('reschedule_appointment', refused)).body.status).toBe('booking_conflict');
+    expect((await h.execute(refused)).body.status).toBe('booking_conflict');
     expect((await fetch()).startTime).toEqual(before.startTime);
     h.calendar.busyIntervals = [];
     const notice = await h.db.prisma.smsNotification.create({ data: { appointmentId: appointment_id, businessId: h.id, eventKey: 'reminder-1', recipient: phone, body: 'synthetic' } });
@@ -525,14 +564,14 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       throw Error('timeout');
     });
     const proposed = await prep('RESCHEDULE_APPOINTMENT', replacement.slot_id);
-    expect((await h.send('reschedule_appointment', { action_token: proposed.action_token }, affirmative('Does that time work?'))).body.status)
+    expect((await h.send('commit_action', { action_token: proposed.action_token }, affirmative('Does that time work?'))).body.status)
       .toBe('confirmation_required');
     expect(moveSpy).not.toHaveBeenCalled();
-    expect((await h.send('reschedule_appointment', { action_token: proposed.action_token }, affirmative(proposed.question, 'Yeah.'))).body.status)
+    expect((await h.send('commit_action', { action_token: proposed.action_token }, affirmative(proposed.question, 'Yeah.'))).body.status)
       .toBe('uncertain_outcome');
     const changed = (await h.send('get_action_status', { action_token: proposed.action_token }, [], h.id, h.otherApp)).body;
     expect(changed).toMatchObject({ status: 'rescheduled', revision: 2 });
-    expect((await h.execute('reschedule_appointment', proposed)).body).toEqual(changed);
+    expect((await h.execute(proposed)).body).toEqual(changed);
     expect(moveSpy).toHaveBeenCalledTimes(1);
     expect(h.calendar.events.get(before.googleCalendarEventId)?.start.toISOString()).toBe(new Date(replacement.start).toISOString());
     expect(h.calendar.events.size).toBe(2);
@@ -544,10 +583,10 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       await remove(...args);
       throw Error('timeout');
     });
-    expect((await h.send('cancel_appointment', { action_token: cancel.action_token }, [{ role: 'user', content: 'Okay' }])).body.status)
+    expect((await h.send('commit_action', { action_token: cancel.action_token }, [{ role: 'user', content: 'Okay' }])).body.status)
       .toBe('confirmation_required');
     expect(deleteSpy).not.toHaveBeenCalled();
-    const results = await Promise.all([h.execute('cancel_appointment', cancel), h.execute('cancel_appointment', cancel, h.id, h.otherApp)]);
+    const results = await Promise.all([h.execute(cancel), h.execute(cancel, h.id, h.otherApp)]);
     expect(results.map(r => r.body.status).sort()).toEqual(['cancelled', 'uncertain_outcome']);
     expect(deleteSpy).toHaveBeenCalledTimes(1);
     expect(h.calendar.events.has(before.googleCalendarEventId)).toBe(false);
@@ -555,13 +594,13 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(await fetch()).toMatchObject({ status: 'CANCELLED', revision: 3 });
     const changes = await h.db.prisma.appointmentChange.findMany({ where: { appointmentId: appointment_id }, orderBy: { revision: 'asc' } });
     expect(changes.map(c => c.notificationIntent)).toEqual(['appointment_booked', 'appointment_rescheduled', 'appointment_cancelled']);
-    expect((await h.send('lookup_appointment', { authorization })).body.appointments[0].appointment_id).toBe(another.appointment_id);
+    expect((await h.send('access_appointments', { authorization })).body.appointments[0].appointment_id).toBe(another.appointment_id);
   });
   it('releases both consented texts for two separate bookings after the owning call ends', async () => {
     const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
     for (let i = 0; i < 2; i++) {
       const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
-      expect((await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates'])).body.status).toBe('confirmed');
+      expect((await h.execute(p, h.id, h.app, ['appointment_updates'])).body.status).toBe('confirmed');
     }
     const worker = h.repository();
     expect(await worker.claimNext()).toBeNull();
@@ -576,7 +615,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const h = await fixture('bicycle', { private: true, communications: { sms_updates_enabled: 'true', reminders_enabled: 'true' } });
     const slot = (await h.search()).body.available_slots[0];
     const p = (await h.prepare(slot.slot_id).expect(200)).body;
-    const { appointment_id } = (await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates', 'reminders'])).body;
+    const { appointment_id } = (await h.execute(p, h.id, h.app, ['appointment_updates', 'reminders'])).body;
     const notices = () => h.db.prisma.smsNotification.findMany({ where: { appointmentId: appointment_id }, orderBy: { appointmentRevision: 'asc' } });
     const first = (await notices()).find(n => n.eventKey === 'appointment-reminder')!;
     expect(first.state).toBe('SCHEDULED');
@@ -585,7 +624,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const secondSlot = (await h.search({ authorization, appointment_id, date: '2026-10-19' })).body.available_slots[0];
     const move = (await h.send('prepare_action', { action: 'RESCHEDULE_APPOINTMENT', request_id: 'move-sms', authorization,
       appointment_id, slot_id: secondSlot.slot_id }).expect(200)).body;
-    expect((await h.execute('reschedule_appointment', move)).body.status).toBe('rescheduled');
+    expect((await h.execute(move)).body.status).toBe('rescheduled');
     expect(await notices()).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: first.id, state: 'INVALIDATED' }),
       expect.objectContaining({ eventKey: 'appointment-reminder', appointmentRevision: 2, state: 'SCHEDULED',
@@ -593,7 +632,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       expect.objectContaining({ eventKey: 'appointment-rescheduled', appointmentRevision: 2, state: 'PENDING' }),
     ]));
     const cancel = (await h.send('prepare_action', { action: 'CANCEL_APPOINTMENT', request_id: 'cancel-sms', authorization, appointment_id }).expect(200)).body;
-    expect((await h.execute('cancel_appointment', cancel)).body.status).toBe('cancelled');
+    expect((await h.execute(cancel)).body.status).toBe('cancelled');
     expect((await notices()).filter(n => n.state !== 'INVALIDATED')).toEqual([
       expect.objectContaining({ eventKey: 'appointment-cancelled', appointmentRevision: 3, state: 'PENDING' }),
     ]);
@@ -608,7 +647,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     h.clock.time = new Date('2026-10-12T15:00:00Z');
     const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id).expect(200)).body;
     expect(p.sms_questions.map((q: { purpose: string }) => q.purpose)).toEqual(['appointment_updates']);
-    await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates']).expect(200);
+    await h.execute(p, h.id, h.app, ['appointment_updates']).expect(200);
     await h.worker().run();
     expect(h.sender.sendSms).not.toHaveBeenCalled();
     h.clock.time = new Date(+h.clock.time + 600_001);
@@ -631,7 +670,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const b = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
     for (const h of [a, b]) {
       const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
-      await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates', 'reminders']).expect(200);
+      await h.execute(p, h.id, h.app, ['appointment_updates', 'reminders']).expect(200);
     }
     const inbound = '/api/webhooks/twilio/inbound';
     const stop = { MessageSid: 'SM' + 'a'.repeat(32), Body: 'STOP', From: phone, To: platformSender };
@@ -651,7 +690,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     await a.twilioPost(inbound, stop).expect(200);
     const fresh = (await b.prepare((await b.search()).body.available_slots[0].slot_id)).body;
     expect(fresh.sms_questions).toEqual([expect.objectContaining({ purpose: 'appointment_updates' })]);
-    await b.execute('create_appointment', fresh).expect(200);
+    await b.execute(fresh).expect(200);
     b.clock.time = new Date(+b.clock.time + 600_001);
     await b.worker().run();
     expect(b.sender.sendSms).not.toHaveBeenCalled();
@@ -662,7 +701,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const b = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
     for (const h of [a, b]) {
       const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
-      await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates', 'reminders']).expect(200);
+      await h.execute(p, h.id, h.app, ['appointment_updates', 'reminders']).expect(200);
     }
     const args = { purpose: 'appointment_updates' };
     const p = (await a.send('record_sms_opt_out', args).expect(200)).body;
@@ -682,7 +721,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
   it('records unknown submission outcomes through worker restart and reconciles an exact signed callback', async () => {
     const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
     const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
-    await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates']).expect(200);
+    await h.execute(p, h.id, h.app, ['appointment_updates']).expect(200);
     h.clock.time = new Date(+h.clock.time + 600_001);
     h.sender.sendSms.mockRejectedValueOnce(new Error('timeout after submission'));
     await h.worker().run();
@@ -699,7 +738,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
   it('recovers claims before dispatch and retries only confirmed rate-limit rejections', async () => {
     const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } });
     const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
-    await h.execute('create_appointment', p, h.id, h.app, ['appointment_updates']).expect(200);
+    await h.execute(p, h.id, h.app, ['appointment_updates']).expect(200);
     h.clock.time = new Date(+h.clock.time + 600_001);
     const claim = await h.repository().claimNext();
     expect(claim).not.toBeNull();
@@ -724,20 +763,20 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const alternate = await h.send('prepare_action', { ...details, customer_phone: otherPhone, action: 'CREATE_LEAD', request_id: 'alternate' });
     expect(alternate.body.status).toBe('verification_required');
     const lead = (await prepareLead('lead-1').expect(200)).body;
-    expect((await h.send('create_lead', { action_token: lead.action_token }).expect(200)).body.status).toBe('confirmation_required');
+    expect((await h.send('commit_action', { action_token: lead.action_token }).expect(200)).body.status).toBe('confirmation_required');
     const interruption: Turns = affirmative('May I record the following request', 'Hold on.');
     const leadArgs = { action_token: lead.action_token };
-    expect((await h.send('create_lead', leadArgs, interruption).expect(200)).body)
+    expect((await h.send('commit_action', leadArgs, interruption).expect(200)).body)
       .toMatchObject({ status: 'confirmation_required', action_token: lead.action_token });
     expect(await h.db.prisma.lead.count({ where: { businessId: h.id } })).toBe(0);
     const leadConfirmation = [...interruption, ...affirmative(lead.question, 'Sure.')];
     const [first, repeat] = await Promise.all([
-      h.send('create_lead', leadArgs, leadConfirmation), h.send('create_lead', leadArgs, leadConfirmation, h.id, h.otherApp),
+      h.send('commit_action', leadArgs, leadConfirmation), h.send('commit_action', leadArgs, leadConfirmation, h.id, h.otherApp),
     ]);
     expect(first.body).toMatchObject({ status: 'lead_recorded' });
     expect(repeat.body).toEqual(first.body);
     const again = (await prepareLead('lead-2').expect(200)).body;
-    expect((await h.execute('create_lead', again)).body).toEqual(first.body);
+    expect((await h.execute(again)).body).toEqual(first.body);
     expect(await h.db.prisma.lead.count({ where: { businessId: h.id } })).toBe(1);
     const booking = await h.book();
     const second = await fixture('painting', { communications: { staff_followup_enabled: 'true', staff_sms_destinations: '+15195550128' } });
@@ -746,9 +785,9 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       .toBe('policy_restriction');
     const proposal = (await h.send('prepare_action', { ...details, action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'staff-1',
       reason: 'complaint', appointment_id: booking.appointment_id, lead_id: first.body.lead_id }).expect(200)).body;
-    const followup = (await h.execute('request_crew_followup', proposal).expect(200)).body;
+    const followup = (await h.execute(proposal).expect(200)).body;
     expect(followup).toMatchObject({ status: 'followup_recorded', followup_status: 'pending', notification_status: 'queued' });
-    expect((await h.execute('request_crew_followup', proposal)).body.followup_id).toBe(followup.followup_id);
+    expect((await h.execute(proposal)).body.followup_id).toBe(followup.followup_id);
     h.sender.sendSms.mockRejectedValueOnce({ status: 400, code: 21211 });
     await h.worker().run();
     const outcome = (await h.send('get_action_status', { action_token: proposal.action_token })).body;
@@ -770,46 +809,50 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       transfer_enabled: 'true', transfer_phone: otherPhone, staff_followup_enabled: 'true' } });
     const b = await fixture('bicycle', { communications: { marketing_redirection_enabled: 'true', marketing_email: 'vendors@cycles.example' } });
     for (const [h, email] of [[a, 'vendors@painting.example'], [b, 'vendors@cycles.example']] as const) {
-      const supplier = (await h.send('log_call_classification', { request_id: 'supplier', intents: ['supplier_or_partner'] })).body;
+      const supplier = (await h.send('handle_call_policy', { request_id: 'supplier', intents: ['supplier_or_partner'] })).body;
       expect(supplier.status).toBe('classified');
       const input = { request_id: 'marketing', intents: ['unsolicited_marketing'] };
-      const draft = (await h.send('log_call_classification', input)).body;
+      const draft = (await h.send('handle_call_policy', input)).body;
       expect(draft.status).toBe('classification_needs_confirmation');
-      await h.search().expect(200);
-      expect((await h.send('log_call_classification', input, affirmative(draft.question))).body)
+      const slots = (await h.search().expect(200)).body.available_slots;
+      const proposal = { request_id: 'ordinary-visit', routine_intents: ['appointment'] };
+      const prepared = await h.prepare(slots[0].slot_id, proposal).expect(200);
+      expect((await h.prepare(slots[0].slot_id, proposal).expect(200)).body.action_token).toBe(prepared.body.action_token);
+      expect(await h.db.prisma.callClassification.count({ where: { businessId: h.id, requestId: { startsWith: 'routine:' } } })).toBe(1);
+      expect((await h.send('handle_call_policy', input, affirmative(draft.question))).body)
         .toMatchObject({ status: 'marketing_redirect', marketing_email: email });
       await h.search().expect(409);
+      await h.prepare(slots[0].slot_id, { ...proposal, request_id: 'blocked-visit' }).expect(409);
       const correction = { request_id: 'property-manager', intents: ['new_service_inquiry', 'human_assistance'] };
-      const pending = (await h.send('log_call_classification', correction)).body;
+      const pending = (await h.send('handle_call_policy', correction)).body;
       expect(pending.status).toBe('classification_needs_confirmation');
-      expect((await h.send('log_call_classification', correction, affirmative(pending.question))).body.status).toBe('classified');
+      expect((await h.send('handle_call_policy', correction, affirmative(pending.question))).body.status).toBe('transfer_unavailable');
       await h.search().expect(200);
-      expect((await h.send('get_business_information', { fact: 'human_transfer' })).body.status).toBe('transfer_unavailable');
-      expect((await h.send('log_call_classification', { request_id: 'danger', intents: ['safety_concern', 'complaint'] })).body.safety_guidance)
+      await h.send('get_business_information', { fact: 'human_transfer' }).expect(400);
+      expect((await h.send('handle_call_policy', { request_id: 'danger', intents: ['safety_concern', 'complaint'] })).body.safety_guidance)
         .toContain('emergency services');
     }
     expect((await b.send('prepare_action', { action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'disabled', reason: 'complaint',
       problem_description: 'Needs review' })).body).toMatchObject({ status: 'policy_restriction', reason: 'capability_unavailable' });
     const queued = (await a.send('prepare_action', { action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'operator-queue', reason: 'complaint',
       problem_description: 'Needs review' })).body;
-    expect((await a.execute('request_crew_followup', queued)).body.notification_status).toBe('queue_only');
+    expect((await a.execute(queued)).body.notification_status).toBe('queue_only');
   });
 
   it('rechecks an attested transfer against current hours, publication and marketing intent', async () => {
     const h = await fixture('painting', { communications: { transfer_enabled: 'true', transfer_phone: otherPhone, staff_followup_enabled: 'true' } });
     const startup = () => h.send('get_business_information');
-    const route = () => h.send('get_business_information', { fact: 'human_transfer' });
+    const route = (request_id = 'human') => h.send('handle_call_policy', { request_id, intents: ['human_assistance'] });
     const active = await h.db.prisma.business.findUniqueOrThrow({ where: { id: h.id } });
-    await h.send('log_call_classification', { request_id: 'human', intents: ['human_assistance'] }).expect(200);
     await request(h.app).put('/api/operator/businesses/' + h.id + '/transfer-approval').set('x-operator-key', h.env.OPERATOR_API_KEY)
       .send({ agentId: 'agent-' + h.id, destination: otherPhone, publicationRevision: active.publicationRevision, stagingTestPassed: true }).expect(204);
     expect((await route()).body.status).toBe('transfer_unavailable');
     h.clock.time = new Date('2026-10-12T15:00:00Z');
     expect((await route()).body).toEqual({ status: 'transfer_available', destination: otherPhone });
     const input = { request_id: 'marketing-no-email', intents: ['unsolicited_marketing', 'human_assistance'] };
-    const p = (await h.send('log_call_classification', input)).body;
-    expect((await h.send('log_call_classification', input, affirmative(p.question))).body.status).toBe('marketing_decline');
-    expect((await route()).body.status).toBe('transfer_unavailable');
+    const p = (await h.send('handle_call_policy', input)).body;
+    expect((await h.send('handle_call_policy', input, affirmative(p.question))).body.status).toBe('marketing_decline');
+    expect((await route('human-after-marketing')).body.status).toBe('marketing_decline');
     await h.publish('v2', h.version);
     expect((await startup()).body.capabilities.transfer).toBe(false);
   });
@@ -817,7 +860,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const h = await fixture('bicycle', { private: true });
     const p = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
     vi.spyOn(h.store, 'confirm').mockRejectedValueOnce(Error('interrupted commit'));
-    expect((await h.execute('create_appointment', p)).body.status).toBe('uncertain_outcome');
+    expect((await h.execute(p)).body.status).toBe('uncertain_outcome');
     const booked = (await h.send('get_action_status', { action_token: p.action_token }, [], h.id, h.otherApp)).body;
     expect(booked.status).toBe('confirmed');
     expect(h.calendar.inserts).toBe(1);
@@ -825,7 +868,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const cancel = (await h.send('prepare_action', { action: 'CANCEL_APPOINTMENT', request_id: 'cancel', authorization, appointment_id })).body;
     const event = [...h.calendar.events.values()][0]!;
     h.calendar.events.set(event.id, { ...event, etag: 'changed-elsewhere' });
-    expect((await h.execute('cancel_appointment', cancel)).body.status).toBe('staff_review_required');
+    expect((await h.execute(cancel)).body.status).toBe('staff_review_required');
     expect(h.calendar.events.size).toBe(1);
     expect(await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: appointment_id } })).toMatchObject({ revision: 1, status: 'CONFIRMED' });
   });
@@ -851,9 +894,9 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     h.calendar.events.delete(a.googleCalendarEventId);
     const cancel = (await h.send('prepare_action', { action: 'CANCEL_APPOINTMENT', request_id: 'cancel', ...args })).body;
     const del = vi.spyOn(h.calendar, 'cancel');
-    expect((await h.execute('cancel_appointment', cancel)).body.status).toBe('cancelled');
+    expect((await h.execute(cancel)).body.status).toBe('cancelled');
     expect(del).not.toHaveBeenCalled();
-    expect((await h.execute('cancel_appointment', cancel)).body.revision).toBe(2);
+    expect((await h.execute(cancel)).body.revision).toBe(2);
   });
   it('serializes a cancel racing a move prepared in another verified call', async () => {
     const h = await fixture('bicycle', { private: true }), booked = await h.book(), appointment_id = booked.appointment_id;
@@ -865,7 +908,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     h.clock.time = new Date(+h.clock.time + 61000);
     const otherAuth = await h.verify(other);
     const cancel = (await h.send('prepare_action', { request_id: 'cancel', action: 'CANCEL_APPOINTMENT', authorization: otherAuth, appointment_id }, [], other)).body;
-    const results = await Promise.all([h.execute('reschedule_appointment', move), h.execute('cancel_appointment', cancel, other, h.otherApp)]);
+    const results = await Promise.all([h.execute(move), h.execute(cancel, other, h.otherApp)]);
     expect(results.filter(r => ['rescheduled', 'cancelled'].includes(r.body.status))).toHaveLength(1);
     expect((await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: appointment_id } })).revision).toBe(2);
   });

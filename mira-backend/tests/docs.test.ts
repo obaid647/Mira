@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { createLogger } from '../src/utils/logger.js';
@@ -47,10 +47,9 @@ describe('Interactive API documentation', () => {
     expect(spec.openapi).toBe('3.1.0');
     expect(spec.servers).toEqual([{ url: '/', description: 'This backend' }]);
     expect(Object.keys(spec.paths)).toEqual(expect.arrayContaining([
-      '/health', '/ready', '/api/retell/get-business-information', '/api/retell/get-services',
-      '/api/retell/get-service-details', '/api/retell/search-business-knowledge', '/api/retell/verify-service-area', '/api/retell/log-knowledge-gap',
-      '/api/retell/get-pricing-requirements', '/api/retell/calculate-estimate',
-      '/api/retell/check-availability', '/api/retell/create-appointment', '/api/retell/create-lead', '/api/webhooks/retell',
+      '/health', '/ready', '/api/retell/get-business-information', '/api/retell/resolve-service-request',
+      '/api/retell/search-business-knowledge', '/api/retell/calculate-estimate', '/api/retell/check-availability',
+      '/api/retell/access-appointments', '/api/retell/commit-action', '/api/webhooks/retell',
     ]));
     const verifyRefs = (value: unknown) => {
       if (!value || typeof value !== 'object') return;
@@ -79,16 +78,15 @@ describe('Interactive API documentation', () => {
   it('retains runtime validation constraints and input defaults in request schemas', async () => {
     const { app } = setup();
     const { body: { components: { schemas } } } = await request(app).get('/openapi.json');
-    expect(schemas.create_appointmentInput.additionalProperties).toBe(false);
-    expect(schemas.create_appointmentInput.required).not.toContain('booking_request_id');
-    expect(schemas.create_appointmentInput.properties).not.toHaveProperty('business_id');
-    expect(schemas.create_appointmentInput.required).not.toContain('sms_consent');
-    expect(schemas.create_appointmentInput.required).toEqual(['action_token']);
-    expect(schemas.create_appointmentInput.properties.action_token.format).toBe('uuid');
+    expect(schemas.commit_actionInput.additionalProperties).toBe(false);
+    expect(schemas.commit_actionInput.required).not.toContain('booking_request_id');
+    expect(schemas.commit_actionInput.properties).not.toHaveProperty('business_id');
+    expect(schemas.commit_actionInput.required).not.toContain('sms_consent');
+    expect(schemas.commit_actionInput.required).toEqual(['action_token']);
+    expect(schemas.commit_actionInput.properties.action_token.format).toBe('uuid');
     expect(schemas.prepare_actionInput.properties.customer_phone).toMatchObject({type:'string',minLength:1,maxLength:40});
     expect(schemas.prepare_actionInput.properties.customer_name.maxLength).toBe(120);
     expect(schemas.check_availabilityInput.properties.period).toMatchObject({ enum: ['morning', 'afternoon', 'evening', 'any'], default: 'any' });
-    expect(schemas.create_leadInput.required).toEqual(['action_token']);
     expect(schemas.prepare_actionInput.properties).not.toHaveProperty('sms_consent');
     expect(schemas.CalculateEstimateInput.additionalProperties).toBe(false);
     expect(schemas.CalculateEstimateInput.properties.inputs.items.properties.fields.items.additionalProperties).toBe(false);
@@ -103,22 +101,19 @@ describe('Interactive API documentation', () => {
       const { name, args } = example(path);
       return signedTool(app, name, { ...args, ...overrides });
     };
-    for (const path of ['get-business-information', 'get-services', 'get-service-details', 'search-business-knowledge',
-      'verify-service-area', 'log-knowledge-gap', 'get-pricing-requirements', 'calculate-estimate', 'check-availability', 'create-appointment',
-      'create-lead', 'request-crew-followup', 'log-call-classification', 'record-sms-opt-out']) {
+    for (const name of Object.keys(retellArguments)) {
+      const path = name.replaceAll('_', '-');
       await request(app).post('/api/retell/' + path).set('x-api-key', env.API_KEY).send(example(path)).expect(401);
     }
     expect(calendar.inserts).toBe(0);
     await send('get-business-information').expect(200);
-    const matched = await send('get-services', { service_query: 'pipe repair' }).expect(200);
-    const service_id = matched.body.matches[0].service_id;
-    await send('get-service-details', { service_ids: [service_id] }).expect(200);
+    const matched = await send('resolve-service-request', { service_query: 'pipe repair' }).expect(200);
+    expect(matched.body.matches[0].service_id).toBe('pipe-repair');
+    expect(matched.body.details.results[0].facts[0].field).toBe('inclusions');
     await send('search-business-knowledge').expect(200);
-    await send('verify-service-area', { service_ids: [service_id] }).expect(200);
-    await send('log-knowledge-gap').expect(200);
-    await send('create-appointment',{appointment_start:now().toISOString()}).expect(400);
+    await send('commit-action', { appointment_start: now().toISOString() }).expect(400);
     expect(calendar.inserts).toBe(0);
-    await send('create-lead').expect(503);
+    await send('commit-action').expect(503);
     await request(app).post('/api/webhooks/retell').set('x-api-key', env.API_KEY).send({ event: 'call_ended' }).expect(401);
   });
 
@@ -128,6 +123,26 @@ describe('Interactive API documentation', () => {
     const startup = spec.paths['/api/retell/get-business-information'].post.requestBody.content['application/json'].example;
     expect(startup.args).toEqual({});
     expect(JSON.stringify(spec)).not.toContain('demo-business');
+  });
+
+  it('registers exactly the canonical Retell contract and rejects retired signed endpoints', async () => {
+    const { app } = setup();
+    const expected = ['get_business_information', 'resolve_service_request', 'search_business_knowledge',
+      'calculate_estimate', 'check_availability', 'access_appointments', 'prepare_action', 'commit_action',
+      'get_action_status', 'handle_call_policy', 'record_sms_opt_out'].sort();
+    const { body: spec } = await request(app).get('/openapi.json');
+    const ops = Object.entries(spec.paths).filter(([path]) => path.startsWith('/api/retell/')).map(([, operation]) =>
+      (operation as { post: { operationId: string } }).post.operationId).sort();
+    expect(ops).toEqual(expected);
+    expect(Object.keys(retellArguments).sort()).toEqual(expected);
+    const files = await readdir(new URL('../docs/retell-functions/', import.meta.url));
+    expect(files.sort()).toEqual(expected.map(name => name + '.json'));
+    for (const retired of ['get_services', 'get_service_details', 'verify_service_area', 'get_pricing_requirements',
+      'log_knowledge_gap', 'start_appointment_verification', 'verify_appointment_customer', 'lookup_appointment',
+      'create_appointment', 'reschedule_appointment', 'cancel_appointment', 'create_lead', 'request_crew_followup',
+      'log_call_classification']) {
+      await signedTool(app, retired).expect(404);
+    }
   });
 
   it('keeps generated Retell definitions aligned with the signed API contract', async () => {
