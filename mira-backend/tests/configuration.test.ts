@@ -21,6 +21,14 @@ describe('Configuration CLI environment', () => {
     expect(() => parseConfigurationEnv({ ...database, NODE_ENV: 'production', DATABASE_SSL: 'false' })).toThrow(/verified TLS/);
     expect(() => parseConfigurationEnv({ DATABASE_URL: 'invalid' })).toThrow(/DATABASE_URL/);
   });
+
+  it('accepts only a canonical HTTPS origin for appointment verification links', () => {
+    const origin = 'https://mira.example.test';
+    expect(parseEnv({ ...database, APPOINTMENT_VERIFICATION_ORIGIN: origin }).APPOINTMENT_VERIFICATION_ORIGIN).toBe(origin);
+    for (const invalid of ['http://mira.example.test', origin + '/', origin + '/verification', origin + '?redirect=1']) {
+      expect(() => parseEnv({ ...database, APPOINTMENT_VERIFICATION_ORIGIN: invalid })).toThrow(/HTTPS origin/);
+    }
+  });
 });
 
 describe('Phase 1 Office document validation', () => {
@@ -91,7 +99,7 @@ describe('Phase 1 Office document validation', () => {
   it('rejects contradictory coverage after normalizing a shared service and location', async () => {
     const rows = fixtureRows('bicycle', 'coverage');
     rows['Service Areas']!.push(['A1', 'CA', 'BC', 'Example City', 'A1-A', 'true', 'S001'],
-      ['A2', 'CA', 'bc', 'example city', 'a1a', 'false', 'S001']);
+      ['A2', 'CA', 'british  columbia', 'example city', 'a1a', 'false', 'S001']);
     const { diagnostics } = validateWorkbook(readWorkbook(await readOfficeArchive(makeWorkbook(rows))));
     expect(diagnostics).toContainEqual(expect.objectContaining({ source: 'Service Areas', row: 3, message: expect.stringMatching(/contradicts/) }));
   });

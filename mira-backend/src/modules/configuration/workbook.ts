@@ -4,7 +4,7 @@ import { hoursSchema } from '../businesses/business.schema.js';
 import { normalizeServiceText } from '../services/service.matcher.js';
 import { child, containedText, internalPart, parseXml } from './office.js';
 import { AppError } from '../../utils/errors.js';
-import { normalizePlace, normalizePostal } from '../service-area/coverage.js';
+import { normalizeLocation } from '../service-area/coverage.js';
 
 export interface ImportDiagnostic { source: string; row?: number; field?: string; message: string }
 export interface SourceRow { row: number; cells: Map<string, string> }
@@ -397,10 +397,10 @@ export function validateWorkbook(input: ReturnType<typeof readWorkbook>) {
   for (const row of areas) {
     if (!row.city && !row.postal_prefix) issue('Service Areas', row.sourceRow, 'Supply a city or postal prefix.');
     if (row.service_ids.some(key => !serviceIds.has(key))) issue('Service Areas', row.sourceRow, 'Unknown service.');
-    const prefix = normalizePostal(row.postal_prefix ?? '');
+    const { country, region, city, postal_code: prefix } = normalizeLocation({ ...row, postal_code: row.postal_prefix });
     if (row.postal_prefix && !/^[A-Z0-9]+$/.test(prefix)) issue('Service Areas', row.sourceRow, 'Use a postal prefix with letters or digits.');
     for (const id of row.service_ids.length ? row.service_ids : ['']) {
-      const key = JSON.stringify([id, row.country, normalizePlace(row.region ?? ''), normalizePlace(row.city ?? ''), prefix]);
+      const key = JSON.stringify([id, country, region, city, prefix]);
       if (coverage.has(key) && coverage.get(key) !== row.supported) issue('Service Areas', row.sourceRow, 'Coverage contradicts another row for the same service and location.');
       coverage.set(key, row.supported);
     }

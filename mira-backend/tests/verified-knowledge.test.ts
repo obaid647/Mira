@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
-import { evaluateCoverage } from '../src/modules/service-area/coverage.js';
+import { evaluateCoverage, normalizeLocation } from '../src/modules/service-area/coverage.js';
 import { verifyAreaToken } from '../src/modules/service-area/service-area.service.js';
 import { sanitizeQuestionSummary } from '../src/modules/knowledge/knowledge.service.js';
 import type { KnowledgeEntry, ServiceAreaRule } from '../src/types/domain.js';
@@ -89,6 +89,17 @@ describe('Verified business knowledge', () => {
 });
 
 describe('Service area verification', () => {
+  it.each([
+    ['Alberta', 'AB'], ['British Columbia', 'BC'], ['Manitoba', 'MB'], ['New Brunswick', 'NB'],
+    ['Newfoundland and Labrador', 'NL'], ['Northwest Territories', 'NT'], ['Nova Scotia', 'NS'],
+    ['Nunavut', 'NU'], ['Ontario', 'ON'], ['Prince Edward Island', 'PE'], ['Québec', 'QC'],
+    ['Saskatchewan', 'SK'], ['Yukon', 'YT'],
+  ])('normalizes %s to the standard code %s only for Canadian locations', (region, code) => {
+    expect(normalizeLocation({ country: ' ca ', region: ` ${region.toUpperCase().replaceAll(' ', '  ')} ` }))
+      .toEqual(normalizeLocation({ country: 'CA', region: code }));
+    expect(normalizeLocation({ country: 'US', region }).region).toBe(region.toLowerCase());
+  });
+
   it('applies scoped rules, prefix specificity, and safe clarification', () => {
     const scoped = { ...rule, area_id: 'deny', postal_prefix: 'a1-a', supported: false, service_ids: ['repair'], sourceRow: 3 };
     const longer = { ...scoped, area_id: 'allow', postal_prefix: 'A1A2B', supported: true, sourceRow: 4 };

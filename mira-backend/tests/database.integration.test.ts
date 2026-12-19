@@ -544,11 +544,12 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       await config.activate(businessId, versionId, previous, 'operator-test', 'PUBLISH');
       return versionId;
     };
-    const setup = async (businessId: string, industry: 'painting' | 'bicycle', enabled = true, staffFollowup = false) => {
+    const setup = async (businessId: string, industry: 'painting' | 'bicycle', enabled = true, staffFollowup = false, city?: string) => {
       await tenant(businessId);
       await db1.prisma.businessApiKey.create({ data: { businessId, label: 'Test tools', kind: 'tools', secretHash: secretHash(businessId) } });
       await send(businessId, 'get_business_information').expect(503);
       const rows = pricingRows(industry, 'v1');
+      if (city) rows['Service Areas']![1]![3] = city;
       if (!enabled) rows['Business Info']!.find(([key]) => key === 'estimates_enabled')![1] = 'false';
       if (staffFollowup) rows['Business Info']!.push(['staff_followup_enabled', 'true']);
       const batch = await stage(businessId, rows);
@@ -564,8 +565,8 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       expect(body.status).toBe('supported');
       return { service_query: query, service_ids: body.matches.map(({ service_id }: { service_id: string }) => service_id) as string[] };
     };
-    const area = async (businessId: string, service_ids: string[], city = 'Example City', callId?: string) => {
-      const location = { country: 'CA', region: 'ON', city };
+    const area = async (businessId: string, service_ids: string[], city = 'Example City', callId?: string, region = 'ON') => {
+      const location = { country: 'CA', region, city };
       const { body } = await send(businessId, 'verify_service_area', { ...location, service_ids }, { callId }).expect(200);
       expect(body.status).toBe('supported');
       return { location, area_token: body.area_token as string };
@@ -613,6 +614,23 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(created).toMatchObject({ status: 'followup_recorded', notification_status: 'queue_only', callback_available: false });
     expect(await db1.prisma.staffFollowUp.findUnique({ where: { id: created.followup_id } }))
       .toMatchObject({ businessId: painting, estimateId: result.body.estimate_id });
+  });
+
+  it('uses the same Cambridge Painting coverage proof in pricing contexts across province aliases', async () => {
+    const h = pricingHarness(), painting = 'cambridge-cover-estimate';
+    await h.setup(painting, 'painting', true, false, 'Cambridge');
+    const walls = await h.match(painting, 'walls');
+    const full = await h.area(painting, walls.service_ids, 'Cambridge', undefined, 'Ontario');
+    const abbreviated = await h.area(painting, walls.service_ids, 'Cambridge');
+    expect(full.area_token).toBe(abbreviated.area_token);
+    const context = await h.context(painting, { ...walls, service_area: full });
+    const quote = (await h.send(painting, 'calculate_estimate', {
+      pricing_context_id: context.pricing_context_id, service_ids: walls.service_ids, service_area: abbreviated,
+      estimate_request_id: 'cambridge-coverage', inputs: [{ service_id: walls.service_ids[0], fields: [
+        { field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' },
+      ] }],
+    }).expect(200)).body;
+    expect(quote).toMatchObject({ status: 'estimated', total_low: '624.00', total_high: '1040.00' });
   });
 
   it('prices the full painting project, persists exact amounts and retries once across connections', async () => {
