@@ -416,7 +416,8 @@ export class AppointmentWorkflow {
     const s = kind !== 'CANCEL_APPOINTMENT' ? await this.slot(a.slotId ?? undefined, target) : undefined;
     if (s && !target) await this.estimate(p.estimate_id, s.scope, s.t);
     const padded = s ? reserved(s.scheduling, s.interval) : undefined;
-    if (s && padded && (await occupied(this.store, this.calendar, s.scheduling, padded, target?.bookingRequestId, target)).some(v => overlaps(v, padded))) {
+    // Creation checks conflicts under this same calendar lock in AppointmentService immediately before insertion.
+    if (target && s && padded && (await occupied(this.store, this.calendar, s.scheduling, padded, target.bookingRequestId, target)).some(v => overlaps(v, padded))) {
       return this.finish(a, { status: 'booking_conflict' }, 'FAILED');
     }
     let original: CalendarEvent | null = null;
