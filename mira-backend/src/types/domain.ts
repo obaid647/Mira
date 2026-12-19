@@ -40,7 +40,12 @@ export interface Service {
   profile?: { appointmentTypeIds?: string[]; externalId: string; sourceRow: number; inclusions?: string; exclusions?: string; restrictions?: string;
     estimatesEnabled?: boolean; manualQuoteRequired?: boolean };
 }
-export interface CallContext { turns?: {role: 'agent' | 'user'; content: string}[]; callId: string; agentId: string; callerNumber?: string; inboundPhone?: boolean; configurationVersionId?: string; publicationRevision?: number }
+export type TranscriptDelivery = { interrupted?: boolean; backchannel?: boolean; start?: number; end?: number };
+export interface CallContext {
+  turns?: { role: 'agent' | 'user'; content: string }[];
+  turnDelivery?: TranscriptDelivery[] | null;
+  callId: string; agentId: string; callerNumber?: string; inboundPhone?: boolean; configurationVersionId?: string; publicationRevision?: number;
+}
 export interface KnowledgeEntry {
   questionId: string; question: string; questionAliases: string[]; answer: string; section: string; paragraph: number; serviceId: string | null;
 }

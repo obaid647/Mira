@@ -22,6 +22,16 @@ export async function resolveCallBusiness(store: Store, call: z.infer<typeof cal
   return business;
 }
 const envelopeSchema = z.object({ name: z.string(), args: z.record(z.string(), z.unknown()), call: callSchema });
+const transcriptSchema = z.array(z.object({
+  role: z.enum(['agent', 'user']), content: z.string().max(12000),
+  metadata: z.unknown().optional(), words: z.unknown().optional(),
+})).max(1200);
+const wordTime = z.number().nonnegative().nullish();
+const transcriptDeliverySchema = z.array(z.object({
+  metadata: z.object({ interrupted: z.boolean().optional(), is_backchannel: z.boolean().optional() }).nullish(),
+  words: z.array(z.object({ start: wordTime, end: wordTime })).nullish(),
+}));
+const preparedActionTools = new Set(['prepare_action', 'create_appointment', 'reschedule_appointment', 'cancel_appointment', 'create_lead', 'request_crew_followup']);
 export async function verifySignature(req: RawRequest, env: Env): Promise<void> {
   const signature = req.get('x-retell-signature');
   const timestamp = /^v=(\d+),d=([a-f0-9]+)$/i.exec(signature ?? '')?.[1];
@@ -42,8 +52,16 @@ export async function adaptFunction<Name extends RetellFunction>(req: RawRequest
     throw new AppError('BUSINESS_CONFIGURATION_UNPUBLISHED', 'Business information is currently unavailable.', 503);
   }
   const args = retellArguments[name].parse(envelope.args) as z.output<(typeof retellArguments)[Name]>;
-  const transcript = z.array(z.object({ role: z.enum(['agent','user']), content: z.string().max(12000) })).max(1200).safeParse(req.body.call?.transcript_object);
-  const context = { turns: transcript.success ? transcript.data : undefined, callId: envelope.call.call_id, agentId: envelope.call.agent_id,
+  const transcript = transcriptSchema.safeParse(req.body.call?.transcript_object).data;
+  const checkDelivery = preparedActionTools.has(name);
+  const delivery = checkDelivery && transcript ? transcriptDeliverySchema.safeParse(transcript).data : undefined;
+  const context = {
+    turns: transcript?.map(({ role, content }) => ({ role, content })),
+    turnDelivery: delivery?.map(({ metadata, words }) => ({
+      interrupted: metadata?.interrupted, backchannel: metadata?.is_backchannel,
+      start: words?.[0]?.start ?? undefined, end: words?.at(-1)?.end ?? undefined,
+    })) ?? (checkDelivery ? null : undefined),
+    callId: envelope.call.call_id, agentId: envelope.call.agent_id,
     callerNumber: optionalCaller(envelope.call.from_number),
     inboundPhone: envelope.call.call_type !== 'web_call' && !!envelope.call.to_number,
     configurationVersionId: publication?.versionId, publicationRevision: publication?.revision };
