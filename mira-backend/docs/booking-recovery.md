@@ -4,7 +4,9 @@ The Google Calendar API and PostgreSQL do not share a transaction. The durable a
 
 ## Prepared appointment actions
 
-For a signed Phase 4 operation, inspect `AppointmentAction` and use `get_action_status` or the tenant-scoped reconciliation CLI. The action UUID also identifies a create journal. `PREPARED` is an uncommitted proposal. `EXECUTING` or `UNCERTAIN` requires inspection under the business and original calendar locks. Recovery reads provider state before finalizing the database. A matching create or move must have the expected ownership, times and operation metadata. For deletion, the same writable calendar must still be accessible and the event must be absent. A confirmed move increments the appointment revision, retires the old reservation and records a notification intent.
+After an uncertain `commit_action` response, use `get_action_status` with the original token before proposing another action. Completed commits need no status check.
+
+For operator recovery, inspect `AppointmentAction` and use `get_action_status` or the tenant-scoped reconciliation CLI. The action UUID also identifies a create journal. `PREPARED` is an uncommitted proposal. `EXECUTING` or `UNCERTAIN` requires inspection under the business and original calendar locks. Recovery reads provider state before finalizing the database. A matching create or move must have the expected ownership, times and operation metadata. For deletion, the same writable calendar must still be accessible and the event must be absent. A confirmed move increments the appointment revision, retires the old reservation and records a notification intent.
 
 A `REVIEW` record requires an operator to inspect the original account and event, the database appointment and the operation evidence. Preserve reservations and contact staff when ownership, version or outcome is ambiguous. The CLI also prunes expired unused slots and challenges. [Staging recovery scenarios](phase-4-testing.md)
 

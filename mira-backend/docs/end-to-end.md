@@ -45,7 +45,7 @@ Use the [shared appointment instructions](retell-setup.md#shared-appointment-ins
 
 1. Confirm Railway is pointed at isolated staging PostgreSQL and the test calendars. Deploy the Phase 5 build from `mira-backend` with Node 24, apply `npm run db:deploy`, and check `/health`, `/ready`, and `/openapi.json`. Use `CONFIGURATION_ENVIRONMENT=sandbox` and configure staging-only operator, database, Google, and Retell credentials.
 2. In Railway set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, and `TWILIO_WEBHOOK_ORIGIN`. Use a controlled staging sender and the exact public HTTPS origin. In Twilio configure the existing sender’s inbound SMS handler as HTTP POST to `<origin>/api/webhooks/twilio/inbound`. When Advanced Opt-Out is already configured for the sender, ensure its inbound webhook delivers `OptOutType`. Twilio status callbacks are attached by Mira to each submission. Enable `SMS_ENABLED=true` after setting the credentials and inbound route.
-3. Publish two unrelated approved sandbox configurations with distinct staff destinations and marketing email addresses. Enable updates and reminders in one configuration and exercise disabled capabilities in the other. Import the current 21 generated tools on the staging agents, retain signed envelopes and per-tenant tools keys, and use the [shared Retell instructions](retell-setup.md).
+3. Publish two unrelated approved sandbox configurations with distinct staff destinations and marketing email addresses. Enable updates and reminders in one configuration and exercise disabled capabilities in the other. Import the generated tools for the matching backend version on the staging agents, retain signed envelopes and per-tenant tools keys, and use the [shared Retell instructions](retell-setup.md).
 4. From controlled test handsets, book, move, and cancel appointments using independent update and reminder consent. Check the appointment timezone and approved details in each message. Verify the reminder time through the operator API, then restart or redeploy the service before a due reminder. For a faster staging check, publish an approved short lead time and book far enough ahead to schedule the reminder. Verify a short-notice booking skips reminders, and that a moved or cancelled appointment suppresses the old reminder. Withhold call-end delivery for a staging call and verify its update becomes eligible after ten minutes. Replaying the call-end event afterward should leave one logical text.
 5. Check accepted and delivered outcomes against Twilio Message Logs. Text STOP from the shared test recipient and verify pending customer texts are suppressed for both businesses. Text START and verify that each business still requires new consent. If Twilio or the carrier does not emit a verifiable START for that sender, the block stays in effect. Exercise signed voice withdrawal on one tenant and verify the other tenant's consent is unaffected.
 6. Record a lead and a complaint follow-up, retry each with its token, and review the queue and provider outcomes through the operator API. Test no configured destination, provider failure, a missing marketing email, a genuine supplier, a corrected solicitation classification, and the emergency direction. Confirm a notification receipt leaves the staff request unchanged.
@@ -54,7 +54,9 @@ Use the [shared appointment instructions](retell-setup.md#shared-appointment-ins
 
 ## Phase 6 Retell tool timing
 
-The signed PostgreSQL integration workload exercised all 21 Retell endpoints with the SMS link workflow enabled and mocked providers. Timing starts at Express entry and ends when the response finishes. The report includes HTTP 200 outcomes, including business refusals. It records the sample count, p50, p95, median SQL executions, advisory lock wait, Calendar calls and duration, and response bytes per endpoint. To capture a comparable report from `mira-backend`, set `MIRA_PROFILE_RETELL` to `before` or `after` and run `npm run test:database` against disposable PostgreSQL. The report is written to `.cache/retell-profile-before.json` or `.cache/retell-profile-after.json`.
+### Historical 21-tool optimization
+
+The signed PostgreSQL integration workload exercised all 21 Retell endpoints with the SMS link workflow enabled and mocked providers. Timing starts at Express entry and ends when the response finishes. The report includes HTTP 200 outcomes, including business refusals. It records the sample count, p50, p95, median SQL executions, advisory lock wait, Calendar calls and duration, and response bytes per endpoint. To collect a profiling report from the corresponding backend revision, set `MIRA_PROFILE_RETELL` to `before` or `after` and run `npm run test:database` against disposable PostgreSQL. The report is written to `.cache/retell-profile-before.json` or `.cache/retell-profile-after.json`.
 
 | Tool | Samples per run | p50 before → after | p95 before → after | Median SQL executions | Median Calendar calls |
 |---|---:|---:|---:|---:|---:|
@@ -65,3 +67,49 @@ The signed PostgreSQL integration workload exercised all 21 Retell endpoints wit
 | `cancel_appointment` | 8 | 38.79 → 24.46 ms | 132.24 → 131.56 ms | 33 → 26 | 1 → 1 |
 
 Calendar creation still checks conflicts immediately before insertion. Median Retell response sizes stayed the same. A few low-sample tools had higher observed p95 times, and rescheduling had a higher observed median despite fewer SQL executions. These local measurements use a fake Calendar. Hosted provider timing and real inbound acceptance remain open.
+
+## Phase 6 backend refactor
+
+The 11-tool contract is exercised with signed requests, disposable PostgreSQL, painting and bicycle fixtures, and mocked Calendar and SMS providers. The end-to-end Retell and phone checks are still required for release.
+
+| Successful journey after startup | 21-tool draft | 11-tool path |
+|---|---:|---:|
+| Read preloaded hours or contact details | 0 | 0 |
+| Service inclusions | 2 | 1 |
+| Unanswered policy question | 2 | 1 |
+| Estimate with coverage | 4 | 2 |
+| Booking with coverage | 6 | 4 |
+| List appointments after SMS verification | 4 | 3 |
+| Record a lead or staff follow-up | 3 | 2 |
+| Check eligibility for live transfer | 2 | 1 |
+| Confirm and apply SMS opt-out | 2 | 2 |
+
+The counts assume enabled capabilities, complete inputs, valid evidence, and one unambiguous scope. Booking assumes neither an estimate nor contact verification is required. The earlier booking and staff counts include a separate classification. Status recovery is needed only after an uncertain commit. Record corrections, retries and provider failures separately during staging.
+
+### Local profiling
+
+The pre-refactor run at `9c15b84` passed 243 unit tests and 57 PostgreSQL integration tests. The candidate passed 245 unit tests and 58 PostgreSQL integration tests, including the two-request estimate and three-request verification journeys. Type checking, the build and repeatable schema generation passed on Node 24.21.0.
+
+These samples time HTTP 200 responses at Express, including business refusals and recovery outcomes. The consolidated tools handle several jobs, so their aggregate timings reflect a different mix of requests. The `commit-action` sample includes appointment, lead and staff outcomes, while `create-appointment` covers creation alone. The timing samples cannot establish hosted caller wait times.
+
+| Build | Route | Samples | p50 / p95 (ms) | Median SQL queries | Median Calendar calls | Median lock wait (ms) | Median bytes |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Before | `get-services` | 53 | 6.92 / 8.94 | 9 | 0 | 0.00 | 438 |
+| Before | `verify-service-area` | 19 | 6.37 / 13.64 | 9 | 0 | 0.00 | 436 |
+| Before | `get-pricing-requirements` | 19 | 10.40 / 19.53 | 16 | 0 | 0.29 | 1162 |
+| After | `resolve-service-request` | 91 | 7.19 / 14.91 | 9 | 0 | 0.00 | 463 |
+| Before | `calculate-estimate` | 18 | 14.40 / 100.95 | 17 | 0 | 0.33 | 462 |
+| After | `calculate-estimate` | 18 | 14.95 / 47.26 | 17 | 0 | 0.36 | 462 |
+| Before | `check-availability` | 54 | 19.65 / 44.76 | 31 | 1 | 0.35 | 460 |
+| After | `check-availability` | 57 | 20.77 / 35.79 | 31 | 1 | 0.35 | 460 |
+| Before | `create-appointment` | 51 | 34.89 / 66.01 | 49 | 2 | 0.68 | 91 |
+| After | `commit-action` | 76 | 28.74 / 92.45 | 35 | 2 | 0.65 | 91 |
+| After | `access-appointments` | 53 | 16.14 / 27.71 | 17 | 0 | 0.37 | 87 |
+
+Full route reports from the local run are in `.cache/retell-profile-before.json` and `.cache/retell-profile-after.json`. The older runs were saved under `.cache/retell-profile-history-9c15b84/`.
+
+### Staging and cutover
+
+- Compare matched scripts and agent settings on two unrelated sandbox tenants. Record tool count, repeated questions, completion, and p50 and p95 caller waiting time, with sample sizes and provider failures.
+- Verify schema import, four-tool visibility on general assistance, fresh transfer destinations, and correct clearing of transient results and stale evidence. Exercise text and audio simulation, then dedicated test numbers, calendars, and consented SMS recipients.
+- Before switching traffic, retain the matched prior backend and agent versions, drain active calls, and reconcile pending writes. Switch backend and agent together. On incorrect outcomes, unauthorized disclosure or writes, duplicate effects, stale destinations or a material regression, pause routing and restore the previous matched versions. Reconcile uncertain provider effects before any retry.

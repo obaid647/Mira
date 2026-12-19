@@ -138,7 +138,7 @@ Use `Cambridge_Painting_Sample_Pricing.xlsx` as a schema fixture, not approved c
 **Implementation status.** The backend and shared tool contract are implemented. Hosted staging and inbound phone acceptance remain open.
 
 - [x] Extend the service matcher to distinguish intentional multi-service requests, partial coverage, ambiguous candidates, unsupported requests, and an unavailable catalogue.
-- [x] Implement `get_services`, `get_service_details`, `get_business_information`, `search_business_knowledge`, `verify_service_area`, and `log_knowledge_gap` under the shared Retell API.
+- [x] Implement verified service, coverage and knowledge retrieval with structured facts and gap records. The Phase 6 endpoint map lists the consolidated tools.
 - [x] Return approved sources and version metadata. Caller FAQ lookup uses normalized approved question phrasings, with optional `Also ask` entries in the same v1 document. Use staff assistance when approved facts are missing, conflicting, or unavailable.
 - [x] Verify service-specific location rules and issue five-minute tokens bound to tenant, call, scope, normalized location, and publication revision. A rollback creates a new revision, even when it restores the original version ID.
 - [x] Deduplicate gaps, omit personal details, and add tenant-scoped operator review through `list-knowledge-gaps`. Reviewed answers use the existing publication workflow.
@@ -155,7 +155,7 @@ Use `Cambridge_Painting_Sample_Pricing.xlsx` as a schema fixture, not approved c
 **Implementation status.** The shared backend, migration, and canonical tool definitions are implemented and verified locally. Hosted staging acceptance remains open.
 
 - [x] Add `src/modules/pricing/` with requirements lookup, quote input and context validation, pure exact arithmetic, and transactional persistence. Add `PricingContext`, `PricingContextService`, `Estimate`, and `EstimateLine` with tenant-scoped relationships, RLS, and restricted grants.
-- [x] Implement `get_pricing_requirements` and `calculate_estimate` on the signed Retell API. Verify the entire project and use the approved workbook for fields, rates, and policies. Return approved questions for recoverable input gaps and staff-review outcomes for unsupported pricing.
+- [x] Implement pricing requirements and `calculate_estimate` on the signed Retell API. Phase 6 exposes requirements through `resolve_service_request`. Verify the entire project and use the approved workbook for fields, rates, and policies. Return approved questions for recoverable input gaps and staff-review outcomes for unsupported pricing.
 - [x] Calculate fixed, per-unit and hourly low/high components across services. Apply approved ordered adjustments, project minimum and explicit tax policy. Use the approved project rounding rule and the configured currency. Expired, incompatible and republished contexts cannot produce a range.
 - [x] Persist raw and resolved inputs, exact line provenance, assumptions, publication revision, source rows and hash, and tax and total amounts. Each estimate is non-binding and requires staff review. Concurrent identical retries share one result. The tenant-scoped estimate ID is available for future staff follow-up.
 - [x] Test S001 walls, S002 cabinets, S003 exterior, and a bicycle business with fixed and hourly components, another currency and timezone, no location requirement, and disabled and staff-only cases. The sandbox wall case produces $624–$1,040 from 416 square feet at fictional rates of $1.50–$2.50. The cabinet case prices doors and drawers separately.
@@ -188,17 +188,17 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 - [x] Add `PreparedAction` / action attempt records with tenant/call ownership, action type, frozen validated payload, request ID, expiry, consent and result state. Implement `prepare_action` and `get_action_status`.
 - [x] Require explicit confirmation of exact action; validate evidence from authenticated call context rather than trusting a model boolean alone. If reliable evidence is unavailable, use staff fallback. Invalidate or replace preparation on caller correction/withdrawal. Never let a token authorize a different action or scope.
-- [x] Adapt `create_appointment` to consume prepared action tokens and use existing booking service/idempotency/recovery. Return success only after authoritative commit.
+- [x] Adapt appointment creation to consume prepared action tokens and use existing booking service/idempotency/recovery. Return success only after authoritative commit.
 
 ### 4.3 Existing appointment verification and lookup
 
-- [x] Implement `start_appointment_verification`, `verify_appointment_customer`, and `lookup_appointment`. Require consent for a one-time verification SMS to a matching on-file number, a neutral response, expiry, limits per tenant/call/number, and short-lived authorization scoped to the verified tenant and call. The caller proves possession in the private browser flow and can request staff assistance.
+- [x] Implement private customer verification and verified lookup, now exposed by `access_appointments`. Require consent for a one-time verification SMS to a matching on-file number, a neutral response, expiry, limits per tenant/call/number, and short-lived authorization scoped to the verified tenant and call. The caller proves possession in the private browser flow and can request staff assistance.
 - [x] Return minimal authorized appointment details; never disclose other customers' records.
 
 ### 4.4 Reschedule and cancel
 
 - [x] Extend appointment status/state/version and audit history. Add calendar update/delete support to `calendar.types.ts` and implementation, plus fake providers. Handle provider failures, uncertain outcomes and reconciliation. Preserve original appointment if new slot cannot be secured; never claim changes before consistency is verified.
-- [x] Implement `reschedule_appointment`, `cancel_appointment` via prepared actions. Revalidate customer authorization, appointment version, policy and slot under existing business/calendar locks. Use durable operation IDs; repeated requests return the recorded outcome.
+- [x] Implement rescheduling and cancellation via prepared actions. Revalidate customer authorization, appointment version, policy and slot under existing business/calendar locks. Use durable operation IDs; repeated requests return the recorded outcome.
 - [x] Reconcile provider and database divergence before retrying. Avoid blind repeats after timeouts. Cancel pending old reminders and queue authorized change notices transactionally.
 
 **Tests:** two callers compete for same slot; earliest search with no date; tenant timezone and DST; disconnected calendar; stale/expired token; changed mind; wrong tenant/customer; reschedule conflict preserves original; duplicate cancellation; provider succeeded but response lost; process restart recovery.
@@ -207,7 +207,7 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 ## Phase 5 — Notifications, staff follow-up and marketing
 
-**Implementation status.** Phase 5 is implemented locally. The canonical Retell contract has 21 generated definitions. Signed integration tests and disposable PostgreSQL cover the two unrelated tenant fixtures, a populated upgrade through Phase 5, and provider failure cases. Hosted Railway, Twilio, and Retell acceptance remains open. [Staging verification](end-to-end.md#phase-5-staging-acceptance)
+**Implementation status.** Phase 5 is implemented locally. The Phase 5 contract originally had 21 generated definitions. Phase 6 consolidates those tools. Signed integration tests and disposable PostgreSQL cover the two unrelated tenant fixtures, a populated upgrade through Phase 5, and provider failure cases. Hosted Railway, Twilio, and Retell acceptance remains open. [Staging verification](end-to-end.md#phase-5-staging-acceptance)
 
 **Local validation.** Node 24 passed 202 unit and HTTP tests and 49 disposable PostgreSQL tests, including migration deployment and populated upgrade checks. TypeScript, the production build, Prisma schema validation, Retell schema generation, and OpenAPI contract tests passed. The Windows test runs used Vitest’s runner config loader. No live provider tests were performed.
 
@@ -220,7 +220,7 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 ### 5.2 Leads and staff handoff
 
-- [x] Use prepared actions for `create_lead` and `request_crew_followup`. Store caller-authorized callback contact and tenant-checked references. Expose durable outcomes through `get_action_status`.
+- [x] Use prepared actions for lead capture and staff follow-up. Store caller-authorized callback contact and tenant-checked references. Expose durable outcomes through `get_action_status`.
 - [x] Add the authenticated staff queue, status history, and notification review. Send to published staff destinations, support approved callback expectations, and gate transfer on the published destination and hours plus a staging attestation.
 
 ### 5.3 Marketing and safety
@@ -240,42 +240,33 @@ Use `Cambridge_Painting_Retell_Agent.json` as a requirements reference for a sin
 - [x] Make prepared-action confirmation recoverable after interruptions and accept clear conversational replies after the full readback. Verify signed transcript binding, explicit corrections and refusals, separate SMS consent, and duplicate mutation handling in local tests. Record failures with request IDs and fixed reason codes.
 - [ ] Verify the revised readback and interruption handling on an unpublished staging voice agent. [Phone acceptance scenarios](end-to-end.md#appointment-lifecycle-acceptance)
 - [ ] Verify link receipt and browser confirmation on a real inbound staging call, then confirm creation, reschedule, cancellation, and staff fallback using a dedicated test Calendar and Twilio sender.
+- [x] Consolidate the local signed Retell API to 11 routes, with strict generated schemas, server-side policy, and one prepared-action commit. Reuse the existing tables and lock order. [Refactor measurements](end-to-end.md#phase-6-backend-refactor)
 - [ ] Create or replace an unpublished test agent from the shared template; retire disposable demo agents as needed. Confirm the workspace supports the draft node types/models/settings and let Retell assign actual IDs.
 - [ ] Replace all proposed painting tool URLs with canonical `/api/retell/` URLs and regenerate argument schemas from backend. Inject business display name, greeting, locale, timezone, enabled capabilities and approved routing during provisioning; resolve identity server-side. Configure dedicated tools key, correct agent ID and inbound test number. Keep secrets outside source control; rotate any genuinely exposed credential.
 - [ ] Add mandatory startup business-information call before other tools; verify its success. Keep fixed tenant context throughout the call.
-- [ ] Keep flexible subagents for customer assistance, project discovery, estimates, existing appointments and staff follow-up. Use dedicated function nodes for mutations and deterministic result routing. Use prepared-action tokens; reset them on corrected details or intent changes. Do not enable global Flex Mode without testing.
+- [ ] Attach only resolution, knowledge, estimates and availability to general customer assistance. Route private access, policy, opt-out, preparation, commit and recovery through dedicated function steps. Use prepared-action tokens; reset them on corrected details or intent changes. Do not enable global Flex Mode without testing.
 - [ ] Tune speech while waiting: short relevant acknowledgment, no repeated filler or premature outcomes. Ask only missing questions, allow interruptions, corrections and multiple requests. Do not pressure bookings. Test colloquial voice and interruption handling.
 - [ ] Handle all tool statuses including no slots, missing knowledge, ambiguous services, manual quote, unknown action outcome and outages. Use `get_action_status` before retrying uncertain mutations.
 - [ ] Attach matching approved KB only after indexing. Replace fictional transfer number with approved E.164 number, verify marketing email and transfer availability. Review recording notice, retention and PII settings (draft stores everything; contact memory off). Exercise the private confirmation and staff fallback on the staging agent.
-- [ ] Test each tool individually, then run simulated calls and staging phone calls. Deploy features incrementally as backend support becomes available; disabled tools must not be callable or promised.
+- [ ] Test each tool individually, then run simulated calls and staging phone calls. Verify capability-based fallbacks, then cut over the backend and agent together with the previous matched versions available for rollback.
 
-**Done when:** conversation sounds natural and every business claim or mutation is backed by the correct tool result. All 21 contract endpoints are implemented and tested or explicitly disabled with safe staff fallback; no unsupported tool can be reached in the pilot flow.
+**Done when:** the 11-tool backend and matching agent pass hosted acceptance on two sandbox tenants, with safe fallbacks for disabled capabilities, verified outcomes and recovery, and measured caller wait times. Local backend checks complete the refactor work package. The agent integration and hosted Phase 6 acceptance remain open.
 
-## 4. API implementation map (all 21 proposed tools)
+## 4. Canonical Retell API map
 
-| Tool | Work needed | Phase |
-|---|---|---|
-| get_business_information | Adapt existing; preserve startup context | 2 |
-| get_services | Adapt existing; multi-service matching | 2 |
-| get_service_details | New approved retrieval | 2 |
-| search_business_knowledge | New approved retrieval | 2 |
-| verify_service_area | New service-specific verification/token | 2 |
-| log_knowledge_gap | New redacted analytics | 2 |
-| get_pricing_requirements | New versioned requirements | 3 |
-| calculate_estimate | New decimal engine and records | 3 |
-| check_availability | Adapt existing; types, earliest/range, slot IDs | 4 |
-| start_appointment_verification | Consented private SMS link challenge | 4, 6 |
-| verify_appointment_customer | New scoped authorization | 4 |
-| lookup_appointment | New verified lookup | 4 |
-| prepare_action | New common mutation preparation | 4 |
-| create_appointment | Adapt existing commit/recovery | 4 |
-| reschedule_appointment | New lifecycle operation | 4 |
-| cancel_appointment | New lifecycle operation | 4 |
-| get_action_status | New durable outcome lookup | 4 |
-| create_lead | Adapt existing lead service | 5 |
-| request_crew_followup | New staff task and estimate linkage | 5 |
-| log_call_classification | New classification analytics | 5 |
-| record_sms_opt_out | New suppression/consent management | 5 |
+| Tool | Responsibility |
+|---|---|
+| `get_business_information` | Startup, refresh and approved structured facts |
+| `resolve_service_request` | Verified services, requested details, coverage and pricing requirements |
+| `search_business_knowledge` | Approved answers and automatic gap recording |
+| `calculate_estimate` | Deterministic non-binding range |
+| `check_availability` | Eligible times and scoped reschedule search |
+| `access_appointments` | Consented private verification, grants and appointment pages |
+| `prepare_action` | Freeze or withdraw an appointment or staff proposal |
+| `commit_action` | Execute the confirmed stored proposal |
+| `get_action_status` | Recover an uncertain durable outcome |
+| `handle_call_policy` | Live marketing, correction, safety, complaint and transfer decisions |
+| `record_sms_opt_out` | Apply explicitly confirmed SMS withdrawal |
 
 ## Phase 7 — Production reliability and pilot launch
 

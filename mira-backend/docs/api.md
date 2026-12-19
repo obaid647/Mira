@@ -22,38 +22,33 @@ Send `POST` requests with `x-api-key` (the tenant's tools key) and `x-retell-sig
 
 | Route under `/api/retell` | Arguments and result |
 |---|---|
-| `/get-business-information` | Use empty args to start or refresh the call. Approved facts include hours, public contact, timezone, appointment types, and coverage. Request `human_transfer` just before a live handoff and `marketing_email` only for confirmed solicitation. |
-| `/get-services` | `service_query`. Returns `supported`, `partial`, `ambiguous`, `unsupported`, or `unavailable` with verified `matches`, competing `candidates`, and `unresolved` parts. Each match includes `service_id` and a nullable direct-booking duration. |
-| `/get-service-details` | `service_ids` and optional `field` of `description`, `inclusions`, `exclusions`, or `restrictions`. Returns approved fields per service. A missing field has a null value. |
-| `/search-business-knowledge` | `question` and optional `service_ids`. Returns approved answers and DOCX sources for a matching question or approved variant. Check each result for `verified`, `missing`, or `conflict`. `unavailable` means the publication has no eligible FAQs. |
-| `/verify-service-area` | `service_ids`, two-letter `country`, and optional `region`, `city`, and `postal_code`. Returns a result per service, any needed location fields, and a five-minute `area_token` with `expires_at` when every service is covered. |
-| `/log-knowledge-gap` | `reason` of `missing`, `conflict`, `unavailable`, or `unsupported`, optional `service_id`, and a short `question_summary` with caller details removed. Retries are deduplicated. The result acknowledges the internal gap record. |
-| `/get-pricing-requirements` | The verified `service_query` and complete set of `service_ids`, plus `service_area` evidence when required. Returns approved questions, field constraints, source metadata, and a short-lived context when eligible. |
-| `/calculate-estimate` | `pricing_context_id`, matching `service_ids`, `estimate_request_id`, approved field answers in `inputs`, and required service-area evidence. Returns a preliminary range when the entire project can be priced. |
-| `/check-availability` | Complete `service_ids`, optional `appointment_type_id`, date or inclusive date range, period, location and area evidence. A replacement search also takes the verified authorization and appointment ID. Returns up to three expiring slot IDs. |
-| `/prepare-action` | Use a stable `request_id` for the proposal. For booking, provide the slot and contact. For changes, provide authorization, the appointment ID, and a replacement slot for a move. When present, ask each optional `sms_questions` question separately in order. Then ask `question` verbatim. Use `WITHDRAW` when the caller refuses the action or changes its details. |
-| `/create-appointment`, `/reschedule-appointment`, `/cancel-appointment` | Each accepts only the matching `action_token`. The signed Retell transcript must contain a complete readback after preparation, followed directly by the caller's affirmative reply. |
-| `/start-appointment-verification`, `/verify-appointment-customer` | Supply `phone` and confirm the returned consent question. After the customer confirms the private SMS link, submit only `challenge_id` to retrieve the scoped `authorization`. |
-| `/lookup-appointment` | A scoped `authorization` returns up to ten upcoming records. Pass `next_cursor` as `after` for the next page. |
-| `/get-action-status` | Pass the original token to retrieve the durable appointment, lead, or follow-up outcome. Uncertain appointment actions are reconciled against the owned calendar event. |
-| `/create-lead` | Accepts the token returned for a `CREATE_LEAD` prepared action. Report a saved lead only for `lead_recorded`. |
-| `/request-crew-followup` | Accepts the token returned for a `REQUEST_STAFF_FOLLOWUP` prepared action. `followup_recorded` includes task status, callback availability, queue status, and notification outcomes. |
-| `/log-call-classification` | Supply `request_id` and one or more `intents`. If confirmation is requested, ask the returned question and retry with the same arguments after the caller answers. Use a new request ID for a correction. |
-| `/record-sms-opt-out` | Supply `purpose` of `all`, `appointment_updates`, or `reminders`, with an authorization when needed. Ask the returned question and repeat the tool call after an explicit answer. |
+| `/get-business-information` | Use empty args to start or refresh. Select an approved structured `fact` after startup. |
+| `/resolve-service-request` | Send `purpose` and the original `service_query`. Use verified `service_ids` only for a detail or coverage follow-up. Optional `detail_field` and structured `location` request the relevant details and area evaluation. |
+| `/search-business-knowledge` | Send a specific `question` and optional verified service IDs. Returns approved scoped answers and records missing, conflicting or unavailable answers. |
+| `/calculate-estimate` | Submit the pricing context ID, complete service IDs, stable estimate request ID, approved input answers and any required area evidence. |
+| `/check-availability` | Supply the complete service scope, optional type and local date or range, and required location evidence. For a move, include the authorized appointment ID and grant. |
+| `/access-appointments` | Use `{phone}`, `{challenge_id, include_appointments}` or `{authorization, after?}`. See private verification below. |
+| `/prepare-action` | Supply a stable request ID and the applicable slot, contact or verified appointment. Optional `routine_intents` are recorded once for the proposal. Use `WITHDRAW` for refusal or changed details. |
+| `/commit-action` | Send only `action_token` after the complete prepared readback and a direct affirmative reply. Mira derives the action kind from the stored proposal. |
+| `/get-action-status` | Supply the original action token to recover an uncertain result. |
+| `/handle-call-policy` | Supply a request ID and live intents for marketing, corrections, safety, complaints or transfer. Repeat the same ID and intents after the caller answers any returned confirmation question. |
+| `/record-sms-opt-out` | Supply `purpose` of `all`, `appointment_updates` or `reminders`, with authorization when needed. Repeat after the caller explicitly answers the returned question. |
 
 The signed agent, called number, and tools key must agree on the tenant. Tool arguments omit tenant identity. Use the startup tool again after `BUSINESS_CONTEXT_REQUIRED`. Unpublished configurations return `BUSINESS_CONFIGURATION_UNPUBLISHED`. Unsupported workflow actions may return `CAPABILITY_UNAVAILABLE`. Errors include a code, a caller-safe message, and a request ID.
 
 Prepared appointment and staff actions return `confirmation_required` with the existing token when the conversation needs another complete readback and reply. A `withdrawn` token cannot execute. Corrected proposals require a new `request_id` and confirmation. A completed action returns its durable result on retry. Logs correlate confirmation failures with `x-request-id` using fixed reason codes.
 
-Verified tool responses include `configuration_version_id`, nullable `knowledge_version`, and `is_sample_data`. Use `service_id` values from `matches` when passing a service to another tool. Service lists accept up to eight distinct IDs. Missing or cross-tenant service IDs return `SERVICE_NOT_FOUND`. An empty interval list for a day records a closure. An absent day means its hours are unknown.
+Business facts and service resolution include `configuration_version_id`, nullable `knowledge_version`, and `is_sample_data`. Use `service_id` values from `matches` when passing a service to another tool. Service lists accept up to eight distinct IDs. Missing or cross-tenant service IDs return `SERVICE_NOT_FOUND`. An empty interval list for a day records a closure. An absent day means its hours are unknown.
 
-Service area verification uses the supplied country, city, region, and postal code. Canadian province and territory names and their standard two-letter codes are equivalent. Location matching normalizes case and spacing. If it returns `ambiguous`, use `missing_fields` to ask for details. Area tokens bind the approved coverage to the current call, publication, service scope, and normalized location. Refresh the verification after a location or scope change, a publication change, or expiration.
+`resolve_service_request` accepts `purpose` of `information`, `coverage`, `estimate` or `booking`. Set `detail_field` to `description`, `inclusions`, `exclusions`, `restrictions` or `all` to request details. The `details`, `coverage` and `pricing` sections report independent statuses. Clarify alternatives or partial scope before estimating or booking.
+
+Service area verification uses the supplied country, city, region, and postal code. Canadian province and territory names and their standard two-letter codes are equivalent. Location matching normalizes case and spacing. On `missing_location` or `ambiguous` with missing fields, ask for the listed fields. Copy `coverage.service_area` after a supported result. The coverage section includes `expires_at` separately. Area tokens bind the approved coverage to the current call, publication, service scope, and normalized location. Refresh the verification after a location or scope change, a publication change, or expiration.
 
 ### Private appointment verification
 
-Check `capabilities.customer_verification` on startup. `start_appointment_verification` returns `missing_information` with the exact consent question in `reason` until consent is recorded. `verification_started` supplies a challenge ID and is neutral about SMS delivery and customer records. Send the confirmed customer to the SMS link. The browser opens `GET /appointment-verification` and submits the private `challenge_id` and `token` to `POST /appointment-verification` only when the customer presses Confirm verification. The link expires after five minutes, and the browser receives only the confirmation result.
+Check `capabilities.customer_verification` on startup. `access_appointments({phone})` returns `missing_information` with the exact consent question in `reason` until consent is recorded. `verification_started` supplies a challenge ID and is neutral about SMS delivery and customer records. Send the confirmed customer to the SMS link. The browser opens `GET /appointment-verification` and submits the private `challenge_id` and `token` to `POST /appointment-verification` only when the customer presses Confirm verification. The link expires after five minutes, and the browser receives only the confirmation result.
 
-After the browser confirms, the signed `verify_appointment_customer` call returns `verified`, `authorization` and `expires_at`. Its ten-minute grant belongs to the original live tenant call and can be retrieved again there until expiry. Keep it in tool context for lookup, booking when required, reschedule, or cancel. Use staff assistance when setup is unavailable, the customer is absent from the tenant's records, or the link cannot be confirmed. A tenant that allows bookings without verification can still book first-time callers.
+After the caller confirms the browser step, send the challenge ID with `include_appointments: true` for the first page or `false` for a grant-only `verified` response. Both carry the call-scoped `authorization` and `expires_at`. Use `{authorization, after}` for pagination, copying `next_cursor` to `after`. Each page contains up to ten upcoming appointments with display details and the original service IDs needed for rescheduling. The grant lasts ten minutes. Offer enabled staff assistance if the caller cannot complete verification.
 
 Appointment updates require explicit SMS consent. Updates become eligible once the call ends or ten minutes after commit. The signed lifecycle webhook at `POST /api/webhooks/retell` records call events through the tenant routing check. Twilio delivers signed form posts to `/api/webhooks/twilio/inbound` and `/api/webhooks/twilio/status`. Provider acceptance and delivery are separate outcomes.
 
@@ -75,14 +70,14 @@ See [Retell appointment instructions](retell-setup.md#shared-appointment-instruc
 
 ## Non-binding estimates
 
-Use `get_services` to confirm the entire requested scope. Copy the original query and the verified IDs into `get_pricing_requirements`. The backend re-verifies the complete match. If area checking is required, call `verify_service_area` for the complete scope first. Include the approved result’s `area_token` and the same location as `service_area: { "location": { ... }, "area_token": "..." }` in both pricing calls.
+Send the original request and confirmed structured location to `resolve_service_request` with `purpose: "estimate"`. Once the complete scope and coverage qualify, use the returned `pricing` section. Copy `coverage.service_area` to `calculate_estimate` if coverage applies.
 
-Example arguments for `get_pricing_requirements`
+Example arguments for `resolve_service_request`
 
 ```json
 {
-  "service_query": "bike tune-up",
-  "service_ids": ["VERIFIED_SERVICE_ID"]
+  "purpose": "estimate",
+  "service_query": "bike tune-up"
 }
 ```
 
