@@ -2,7 +2,8 @@ import { z } from 'zod';
 import type { AppointmentAction, Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import type { Business, CallContext, Store } from '../../types/domain.js';
 import { invalid } from '../../utils/errors.js';
-import { confirmed, digest } from '../appointments/verification.js';
+import { digest } from '../appointments/verification.js';
+import { checkPreparedTranscript, evaluatePreparedConfirmation, preparedTranscriptDigest, type ReportConfirmationFailure } from '../appointments/prepared-confirmation.js';
 import { staffActionKinds, staffReasons, type Outcome, type PrepareInput } from '../appointments/workflow.schema.js';
 import { requirePublication } from '../configuration/configuration.policy.js';
 import { requireOfferedServices } from '../services/service.service.js';
@@ -30,7 +31,8 @@ export async function verifiedContact(db: PrismaClient, businessId: string, call
 
 export class StaffActions {
   constructor(private db: PrismaClient, private store: Store, private business: Business, private context: CallContext,
-    private callLogId: string, private now: () => Date, private assertHeld: () => void, private smsEnabled: boolean) {}
+    private callLogId: string, private now: () => Date, private assertHeld: () => void, private smsEnabled: boolean,
+    private reportConfirmationFailure?: ReportConfirmationFailure) {}
 
   private binding() { return { businessId: this.business.id, callLogId: this.callLogId }; }
   private enabled(kind: Kind) {
@@ -76,14 +78,27 @@ export class StaffActions {
     const previous = await this.db.appointmentAction.findFirst({ where: { ...binding, requestId: input.request_id } });
     if (previous) {
       if (previous.kind === input.action && previous.fingerprint === requestFingerprint && previous.publicationRevision === publication.revision) {
-        return this.view(previous);
+        const result = await this.view(previous);
+        if (result.status === 'confirmation_required') {
+          const failure = checkPreparedTranscript(this.context, previous);
+          if (failure) {
+            this.reportConfirmationFailure?.(failure);
+            return failure === 'transcript_unavailable'
+              ? { status: 'staff_review_required', reason: 'confirmation_evidence_unavailable' }
+              : this.withdraw(previous);
+          }
+        }
+        return result;
       }
       if (previous.state === 'PREPARED') await this.db.appointmentAction.update({ where: { id: previous.id }, data: { state: 'WITHDRAWN' } });
       return { status: 'stale_action' };
     }
     if (!this.enabled(input.action)) return { status: 'policy_restriction', reason: 'capability_unavailable' };
     const turns = this.context.turns;
-    if (!turns) return { status: 'staff_review_required', reason: 'confirmation_evidence_unavailable' };
+    if (!turns || this.context.turnDelivery === null) {
+      this.reportConfirmationFailure?.('transcript_unavailable');
+      return { status: 'staff_review_required', reason: 'confirmation_evidence_unavailable' };
+    }
     if (!input.problem_description || (input.action === 'REQUEST_STAFF_FOLLOWUP' && !input.reason)) {
       return { status: 'missing_information', reason: 'request_details_required' };
     }
@@ -120,7 +135,7 @@ export class StaffActions {
       return tx.appointmentAction.create({ data: {
         ...binding, versionId: publication.versionId, publicationRevision: publication.revision,
         requestId: input.request_id, kind: input.action, fingerprint: requestFingerprint, payload,
-        question, turnCount: turns.length, transcriptDigest: digest(turns), grantId: grant?.id,
+        question, turnCount: turns.length, transcriptDigest: preparedTranscriptDigest(turns), grantId: grant?.id,
         expiresAt: new Date(Math.min(+this.now() + 300_000, grant?.authorizedUntil?.getTime() ?? Infinity)),
         createdAt: this.now(),
       } });
@@ -135,8 +150,12 @@ export class StaffActions {
     if (row.expiresAt <= this.now() || row.publicationRevision !== this.business.publication?.revision) return this.view(row);
     if (!this.enabled(kind)) return { status: 'policy_restriction', reason: 'capability_unavailable' };
     const turns = this.context.turns;
-    if (!confirmed(turns, row.question, row.turnCount, row.transcriptDigest)) {
-      return turns && turns.length >= row.turnCount + 2 ? this.withdraw(row) : this.view(row);
+    const confirmation = evaluatePreparedConfirmation(this.context, row);
+    if (confirmation.status !== 'confirmed') {
+      this.reportConfirmationFailure?.(confirmation.reason);
+      if (confirmation.status === 'withdrawn') return this.withdraw(row);
+      if (confirmation.status === 'staff_review_required') return { status: 'staff_review_required', reason: 'confirmation_evidence_unavailable' };
+      return this.view(row);
     }
     if (row.grantId && !await this.db.appointmentVerification.findFirst({
       where: { id: row.grantId, ...this.binding(), authorizedUntil: { gt: this.now() }, authorization: { not: null } },

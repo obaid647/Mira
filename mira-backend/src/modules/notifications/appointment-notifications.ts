@@ -1,7 +1,5 @@
 import type { Appointment, Prisma } from '../../generated/prisma/client.js';
-import type { CallContext } from '../../types/domain.js';
 import type { ImportedConfiguration } from '../configuration/workbook.js';
-import { confirmed, digest } from '../appointments/verification.js';
 import { bookingSms } from './booking-sms.js';
 
 export const updatePurpose = 'appointment_updates';
@@ -10,24 +8,6 @@ export const reminderEvent = 'appointment-reminder';
 export const queuedSms = ['PENDING', 'SCHEDULED', 'CLAIMED'] as const;
 export type ConsentPurpose = 'appointment_updates' | 'reminders';
 export interface ConsentQuestion { purpose: ConsentPurpose; question: string }
-
-export function confirmedWithSms(
-  turns: CallContext['turns'], question: string, count: number, prefix: string, questions: ConsentQuestion[]
-) {
-  if (!turns || turns.length < count + 2 || digest(turns.slice(0, count)) !== prefix) return;
-  const actionTurn = turns.length - 2;
-  if (!confirmed(turns, question, actionTurn, digest(turns.slice(0, actionTurn)))) return;
-  const accepted: ConsentPurpose[] = [];
-  let index = count;
-  for (const prompt of questions) {
-    if (index >= actionTurn || turns[index]?.role !== 'agent' || turns[index]?.content.trim() !== prompt.question) continue;
-    const answer = turns[index + 1];
-    if (answer?.role !== 'user' || index + 1 >= actionTurn) return;
-    if (confirmed(turns.slice(0, index + 2), prompt.question, index, digest(turns.slice(0, index)))) accepted.push(prompt.purpose);
-    index += 2;
-  }
-  if (index === actionTurn) return accepted;
-}
 
 export function latestConsent(tx: Prisma.TransactionClient, businessId: string, recipient: string, purpose: string) {
   return tx.smsConsent.findFirst({

@@ -18,9 +18,13 @@ import { appointmentVerificationPath } from '../src/modules/appointments/verific
 
 type Db = ReturnType<typeof createDatabase>;
 type Turns = NonNullable<CallContext['turns']>;
+type SignedTurns = (Turns[number] & {
+  metadata?: { interrupted?: boolean; is_backchannel?: boolean };
+  words?: { start?: number; end?: number }[];
+})[];
 const phone = '+15195550123', otherPhone = '+15195550124';
 const platformSender = '+15195550133';
-const affirmative = (question: string): Turns => [{ role: 'agent', content: question }, { role: 'user', content: 'Yes' }];
+const affirmative = (question: string, answer = 'Yes'): Turns => [{ role: 'agent', content: question }, { role: 'user', content: answer }];
 
 export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id: string) => Promise<unknown>) {
   let inboundSequence = 0;
@@ -61,7 +65,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const app = launch(db), otherApp = launch(peer);
     const inbound = '+1519555' + String(2000 + ++inboundSequence);
     if (options.communications) await db.prisma.businessPhoneNumber.create({ data: { businessId: id, number: inbound } });
-    const send = (tool: string, args: object = {}, turns: Turns | undefined = [], call = id, server = app) =>
+    const send = (tool: string, args: object = {}, turns: SignedTurns | null = [], call = id, server = app) =>
       signedTool(server, tool, args, { key: id, call: { agent_id: 'agent-' + id, call_id: call, transcript_object: turns,
         ...(options.communications ? { call_type: 'phone_call', direction: 'inbound', from_number: phone, to_number: inbound } : {}) } });
     await db.prisma.businessApiKey.create({ data: { businessId: id, kind: 'tools', label: 'test', secretHash: secretHash(id) } });
@@ -106,14 +110,14 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       ...(industry === 'painting' ? { service_address: '1 Example St' } : {}),
       ...args
     }, [], call);
-    const prepare = (slot: string, args: object = {}, call = id) => send('prepare_action', {
+    const prepare = (slot: string, args: object = {}, call = id, turns: SignedTurns = []) => send('prepare_action', {
       action: 'CREATE_APPOINTMENT',
       request_id: randomUUID(),
       customer_name: 'Fixture caller',
       customer_phone: phone,
       slot_id: slot,
       ...args
-    }, [], call);
+    }, turns, call);
     const execute = (tool: string, p: Prepared, call = id, server = app, sms: string[] = []) => send(tool,
       { action_token: p.action_token }, [
         ...(p.sms_questions ?? []).filter(q => sms.includes(q.purpose)).flatMap(q => affirmative(q.question)), ...affirmative(p.question),
@@ -257,13 +261,102 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     await h.send('create_appointment', { action_token: p.action_token, appointment_start: '2026-10-12T11:00:00Z' }).expect(400);
     const corrected = (await h.prepare(slot, { customer_name: 'Corrected Name' })).body;
     expect((await h.execute('create_appointment', p)).body.status).toBe('withdrawn');
-    expect((await h.send('create_appointment', { action_token: corrected.action_token }, affirmative(p.question))).body.status).toBe('withdrawn');
+    expect((await h.send('create_appointment', { action_token: corrected.action_token }, affirmative(p.question))).body)
+      .toMatchObject({ status: 'confirmation_required', action_token: corrected.action_token });
     const q = (await h.prepare(slot)).body;
     expect((await h.send('prepare_action', { action: 'WITHDRAW', request_id: 'withdraw', action_token: q.action_token })).body.status).toBe('withdrawn');
     const stale = (await h.prepare(slot)).body;
     h.clock.time = new Date(+h.clock.time + 300001);
     expect((await h.execute('create_appointment', stale)).body.status).toBe('action_expired');
     expect(h.calendar.inserts).toBe(0);
+  });
+  it('repeats an interrupted readback with the same token and books once after fresh confirmation', async () => {
+    const h = await fixture(), slot = (await h.search()).body.available_slots[0].slot_id;
+    const earlier = (await h.prepare(slot)).body;
+    const history = affirmative(earlier.question);
+    const p = (await h.prepare(slot, { request_id: 'readback-retry' }, h.id, history)).body;
+    const args = { action_token: p.action_token };
+    const execute = (turns: SignedTurns | null, server = h.app) => h.send('create_appointment', args, turns, h.id, server);
+    const pending = { status: 'confirmation_required', action_token: p.action_token };
+    expect(p.question).toBe(earlier.question);
+    expect((await execute(history).expect(200)).body).toMatchObject(pending);
+    expect((await execute([...history, { role: 'agent', content: p.question }]).expect(200)).body).toMatchObject(pending);
+    expect((await execute([...history, ...affirmative('Is that the right number?', 'Sure')]).expect(200)).body).toMatchObject(pending);
+    expect((await execute(null).expect(200)).body).toMatchObject({ status: 'staff_review_required' });
+
+    const interrupted: SignedTurns = [
+      ...history, { role: 'agent', content: p.question, metadata: { interrupted: true }, words: [{ start: 5, end: 10 }] },
+      { role: 'user', content: 'Yeah', words: [{ start: 8, end: 8.5 }] },
+    ];
+    expect((await execute(interrupted).expect(200)).body).toMatchObject(pending);
+    const confirmed = [...interrupted, ...affirmative(p.question, 'Yes, but maybe later.')];
+    expect((await execute(confirmed).expect(200)).body).toMatchObject(pending);
+    expect(h.calendar.inserts).toBe(0);
+    expect(await h.db.prisma.appointment.count({ where: { businessId: h.id } })).toBe(0);
+
+    const clean = [...confirmed, ...affirmative(p.question.toUpperCase().replaceAll(' ', '  ').replace(/\?$/, '!'), ' oKaY! ')];
+    clean[1] = { role: 'user', content: ' YES! ' };
+    await execute(clean).set('x-retell-signature', 'invalid').expect(401);
+    const [first, repeat] = await Promise.all([execute(clean).expect(200), execute(clean, h.otherApp).expect(200)]);
+    expect(first.body).toMatchObject({ status: 'confirmed' });
+    expect(repeat.body).toEqual(first.body);
+    expect(h.calendar.inserts).toBe(1);
+    expect(await h.db.prisma.appointmentChange.count({ where: { businessId: h.id } })).toBe(1);
+
+    const diagnostics = h.logs.map(line => JSON.parse(line)).filter(entry => entry.msg === 'Prepared action confirmation failed');
+    expect(diagnostics.map(entry => entry.reason)).toEqual(expect.arrayContaining([
+      'readback_missing', 'readback_interrupted', 'reply_missing', 'reply_unclear', 'transcript_unavailable',
+    ]));
+    for (const entry of diagnostics) {
+      expect(entry).toEqual({ level: expect.any(Number), time: expect.any(Number), pid: expect.any(Number), hostname: expect.any(String),
+        msg: 'Prepared action confirmation failed', requestId: expect.any(String), tool: 'create_appointment', reason: expect.any(String) });
+    }
+  });
+  it('retires a refused, corrected, or mismatched proposal even if a later request includes a clean readback', async () => {
+    const h = await fixture(), slots = (await h.search()).body.available_slots;
+    const prefix: Turns = [{ role: 'user', content: 'The first slot works.' }];
+    const prepare = (slot = slots[0].slot_id, name = 'Fixture caller') => h.prepare(slot, { customer_name: name }, h.id, prefix);
+    const execute = (p: Prepared, turns: Turns) => h.send('create_appointment', { action_token: p.action_token }, turns).expect(200);
+
+    const refused = (await prepare()).body;
+    expect((await execute(refused, [...prefix, ...affirmative(refused.question, 'No, thanks.')])).body.status).toBe('withdrawn');
+    expect((await execute(refused, [...prefix, ...affirmative(refused.question)])).body.status).toBe('withdrawn');
+
+    const old = (await prepare()).body;
+    const correction = [...prefix, ...affirmative(old.question, 'Actually, can we make it Friday instead?')];
+    expect((await execute(old, [...correction, ...affirmative(old.question)])).body.status).toBe('withdrawn');
+
+    const mismatched = (await prepare()).body;
+    const changedHistory: Turns = [{ role: 'user', content: 'The second slot works.' }];
+    expect((await execute(mismatched, [...changedHistory, ...affirmative(mismatched.question)])).body.status).toBe('withdrawn');
+    expect((await execute(mismatched, [...prefix, ...affirmative(mismatched.question)])).body.status).toBe('withdrawn');
+    expect(h.calendar.inserts).toBe(0);
+
+    const corrected = (await h.prepare(slots[1].slot_id, { customer_name: 'Corrected caller' }, h.id, correction)).body;
+    expect((await execute(corrected, [...correction, ...affirmative(old.question)])).body.status).toBe('confirmation_required');
+    expect((await execute(corrected, [...correction, ...affirmative(corrected.question, 'Sounds good.')])).body.status).toBe('confirmed');
+    expect(h.calendar.inserts).toBe(1);
+    expect([...h.calendar.events.values()][0]?.start.toISOString()).toBe(new Date(slots[1].start).toISOString());
+  });
+  it('books after separate SMS consent and queues only the explicitly consented purpose', async () => {
+    const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true', reminders_enabled: 'true' } });
+    const p: Prepared = (await h.prepare((await h.search()).body.available_slots[0].slot_id)).body;
+    expect(p.sms_questions?.map(q => q.purpose)).toEqual(['appointment_updates', 'reminders']);
+    const updates = p.sms_questions![0]!.question;
+    const reminder = p.sms_questions![1]!.question;
+    const args = { action_token: p.action_token };
+    expect((await h.send('create_appointment', args, affirmative(updates)).expect(200)).body.status).toBe('confirmation_required');
+    expect(await h.db.prisma.smsConsent.count({ where: { businessId: h.id } })).toBe(0);
+
+    const turns = [...affirmative(updates.toUpperCase().replace(/\?$/, '.'), ' Yes, please! '),
+      ...affirmative(reminder, 'No, thanks.'), ...affirmative(p.question, 'Sure.')];
+    const result = (await h.send('create_appointment', args, turns).expect(200)).body;
+    expect(result.status).toBe('confirmed');
+    expect(await h.db.prisma.smsConsent.findMany({ where: { businessId: h.id }, select: { purpose: true, granted: true } })).toEqual([
+      { purpose: 'appointment_updates', granted: true },
+    ]);
+    expect(await h.db.prisma.smsNotification.findMany({ where: { businessId: h.id }, select: { eventKey: true } }))
+      .toEqual([{ eventKey: 'booking-confirmation' }]);
   });
   it('serializes competing calls, recovers lost create responses after restart, and preserves post-call SMS', async () => {
     const h = await fixture('bicycle', { communications: { sms_updates_enabled: 'true' } }), other = 'another-call';
@@ -432,7 +525,11 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       throw Error('timeout');
     });
     const proposed = await prep('RESCHEDULE_APPOINTMENT', replacement.slot_id);
-    expect((await h.execute('reschedule_appointment', proposed)).body.status).toBe('uncertain_outcome');
+    expect((await h.send('reschedule_appointment', { action_token: proposed.action_token }, affirmative('Does that time work?'))).body.status)
+      .toBe('confirmation_required');
+    expect(moveSpy).not.toHaveBeenCalled();
+    expect((await h.send('reschedule_appointment', { action_token: proposed.action_token }, affirmative(proposed.question, 'Yeah.'))).body.status)
+      .toBe('uncertain_outcome');
     const changed = (await h.send('get_action_status', { action_token: proposed.action_token }, [], h.id, h.otherApp)).body;
     expect(changed).toMatchObject({ status: 'rescheduled', revision: 2 });
     expect((await h.execute('reschedule_appointment', proposed)).body).toEqual(changed);
@@ -447,6 +544,9 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       await remove(...args);
       throw Error('timeout');
     });
+    expect((await h.send('cancel_appointment', { action_token: cancel.action_token }, [{ role: 'user', content: 'Okay' }])).body.status)
+      .toBe('confirmation_required');
+    expect(deleteSpy).not.toHaveBeenCalled();
     const results = await Promise.all([h.execute('cancel_appointment', cancel), h.execute('cancel_appointment', cancel, h.id, h.otherApp)]);
     expect(results.map(r => r.body.status).sort()).toEqual(['cancelled', 'uncertain_outcome']);
     expect(deleteSpy).toHaveBeenCalledTimes(1);
@@ -625,7 +725,15 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(alternate.body.status).toBe('verification_required');
     const lead = (await prepareLead('lead-1').expect(200)).body;
     expect((await h.send('create_lead', { action_token: lead.action_token }).expect(200)).body.status).toBe('confirmation_required');
-    const [first, repeat] = await Promise.all([h.execute('create_lead', lead), h.execute('create_lead', lead, h.id, h.otherApp)]);
+    const interruption: Turns = affirmative('May I record the following request', 'Hold on.');
+    const leadArgs = { action_token: lead.action_token };
+    expect((await h.send('create_lead', leadArgs, interruption).expect(200)).body)
+      .toMatchObject({ status: 'confirmation_required', action_token: lead.action_token });
+    expect(await h.db.prisma.lead.count({ where: { businessId: h.id } })).toBe(0);
+    const leadConfirmation = [...interruption, ...affirmative(lead.question, 'Sure.')];
+    const [first, repeat] = await Promise.all([
+      h.send('create_lead', leadArgs, leadConfirmation), h.send('create_lead', leadArgs, leadConfirmation, h.id, h.otherApp),
+    ]);
     expect(first.body).toMatchObject({ status: 'lead_recorded' });
     expect(repeat.body).toEqual(first.body);
     const again = (await prepareLead('lead-2').expect(200)).body;

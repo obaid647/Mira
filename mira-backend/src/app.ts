@@ -82,7 +82,7 @@ export function createApp({ env, store, calendar, lock, logger, now = () => new 
     res.json({ success: true, status: 'ready' });
   });
   app.use('/api/retell', retellRoutes(env, store, calendar,
-    new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now, pricing, db, verification));
+    new AppointmentService(store, calendar, lock, now, bookingNotifications), lock, now, logger, pricing, db, verification));
   app.post('/api/webhooks/retell', async (req, res) => {
     await verifySignature(req, env);
     await handleWebhook(store, req.body, env);

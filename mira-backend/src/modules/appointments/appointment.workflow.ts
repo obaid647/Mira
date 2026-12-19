@@ -11,7 +11,8 @@ import { verifiedAreaExpiry } from '../service-area/service-area.service.js';
 import { findSlots, occupied, reserved, overlaps, validateSlot } from './availability.service.js';
 import { bookingLocationMatches, AppointmentService } from './appointment.service.js';
 import { digest } from './verification.js';
-import { confirmedWithSms, customerSmsAllowed, queueAppointmentSms, queuedSms, reminderPurpose, updatePurpose, type ConsentQuestion } from '../notifications/appointment-notifications.js';
+import { checkPreparedTranscript, evaluatePreparedConfirmation, preparedTranscriptDigest, type ReportConfirmationFailure } from './prepared-confirmation.js';
+import { customerSmsAllowed, queueAppointmentSms, queuedSms, reminderPurpose, updatePurpose, type ConsentQuestion } from '../notifications/appointment-notifications.js';
 import { frozenPayload, outcome, slotScope, type ActionKind, type Outcome, type PrepareInput, type SearchInput } from './workflow.schema.js';
 
 const json = (v: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(v));
@@ -40,7 +41,8 @@ const sameIds = (a: string[], b: string[]) => digest([...a].sort()) === digest([
 export class AppointmentWorkflow {
   constructor(private db: PrismaClient, private store: Store, private calendar: Calendar, private bookings: AppointmentService,
     private business: Business, private context: CallContext, private callLogId: string, private now: () => Date,
-    private assertHeld: () => void, private areaSecret?: string, private smsSender?: string) { }
+    private assertHeld: () => void, private areaSecret?: string, private smsSender?: string,
+    private reportConfirmationFailure?: ReportConfirmationFailure) { }
   private binding() {
     const p = requirePublication(this.business);
     return { businessId: this.business.id, callLogId: this.callLogId, versionId: p.versionId, publicationRevision: p.revision };
@@ -221,14 +223,19 @@ export class AppointmentWorkflow {
     if (a.state === 'REVIEW') return { status: 'staff_review_required' };
     return { status: a.state === 'UNCERTAIN' ? 'uncertain_outcome' : 'operation_pending' };
   }
+  private async withdraw(id: string): Promise<Outcome> {
+    const owner = this.owner(id);
+    this.assertHeld();
+    const changed = await this.db.appointmentAction.updateMany({ where: { ...owner, state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
+    if (changed.count) return { status: 'withdrawn' };
+    const current = await this.db.appointmentAction.findFirst({ where: owner });
+    if (!current) deny('stale_action');
+    return this.view(current);
+  }
   async prepare(input: PrepareInput): Promise<Outcome> {
     if (input.action === 'WITHDRAW') {
       if (!input.action_token) deny('missing_information', 'action_token');
-      const changed = await this.db.appointmentAction.updateMany({ where: { ...this.owner(input.action_token), state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
-      if (changed.count) return {status:'withdrawn'};
-      const current=await this.db.appointmentAction.findFirst({where:this.owner(input.action_token)});
-      if (!current) deny('stale_action');
-      return this.view(current);
+      return this.withdraw(input.action_token);
     }
     if (input.action === 'CREATE_LEAD' || input.action === 'REQUEST_STAFF_FOLLOWUP'
       || input.lead_id || input.service_ids || input.service_location || input.reason || input.urgency) throw invalid();
@@ -239,7 +246,16 @@ export class AppointmentWorkflow {
         await this.db.appointmentAction.updateMany({ where: { id: prior.id, state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
         deny('stale_action');
       }
-      return this.view(prior);
+      const result = this.view(prior);
+      if (result.status === 'confirmation_required') {
+        const failure = checkPreparedTranscript(this.context, prior);
+        if (failure) {
+          this.reportConfirmationFailure?.(failure);
+          if (failure === 'transcript_unavailable') deny('staff_review_required', 'confirmation_evidence_unavailable');
+          return this.withdraw(prior.id);
+        }
+      }
+      return result;
     }
     // A newly proposed action supersedes any earlier, unexecuted proposal, including after a correction.
     await this.db.appointmentAction.updateMany({ where: { businessId: this.business.id, callLogId: this.callLogId, state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
@@ -303,7 +319,10 @@ export class AppointmentWorkflow {
     t.fee_policy ?? ''].filter(Boolean).join(', ');
     const question = 'Would you like me to ' + action + ' ' + detail + '?';
     const turns = this.context.turns;
-    if (!turns) deny('staff_review_required', 'confirmation_evidence_unavailable');
+    if (!turns || this.context.turnDelivery === null) {
+      this.reportConfirmationFailure?.('transcript_unavailable');
+      deny('staff_review_required', 'confirmation_evidence_unavailable');
+    }
     const expiresAt = new Date(Math.min(+this.now() + 300000, s ? +s.row.expiresAt : Infinity, grant?.authorizedUntil?.getTime() ?? Infinity));
     this.assertHeld();
     const row = await this.db.appointmentAction.create({
@@ -319,7 +338,7 @@ export class AppointmentWorkflow {
         appointmentRevision: a?.revision,
         question,
         turnCount: turns.length,
-        transcriptDigest: digest(turns),
+        transcriptDigest: preparedTranscriptDigest(turns),
         createdAt: this.now(),
         expiresAt
       }
@@ -397,15 +416,14 @@ export class AppointmentWorkflow {
     if (a.publicationRevision !== this.binding().publicationRevision || a.versionId !== this.binding().versionId) deny('stale_action');
     if (p.calendarId !== this.business.calendarId || p.googleSubject !== (this.business.googleSubject ?? null)) deny('staff_review_required');
     const turns = this.context.turns;
-    if (!turns) deny('staff_review_required', 'confirmation_evidence_unavailable');
-    const smsGranted = confirmedWithSms(turns, a.question, a.turnCount, a.transcriptDigest, p.smsQuestions);
-    if (!smsGranted) {
-      if (turns.length > a.turnCount + 1) {
-        await this.db.appointmentAction.updateMany({ where: { id, state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
-        return { status: 'withdrawn' };
-      }
+    const confirmation = evaluatePreparedConfirmation(this.context, a, p.smsQuestions);
+    if (confirmation.status !== 'confirmed') {
+      this.reportConfirmationFailure?.(confirmation.reason);
+      if (confirmation.status === 'withdrawn') return this.withdraw(id);
+      if (confirmation.status === 'staff_review_required') deny('staff_review_required', 'confirmation_evidence_unavailable');
       return this.view(a);
     }
+    const { smsGranted } = confirmation;
     const grant = a.grantId ? await this.grant(undefined, a.grantId, grantScope(kind)) : null;
     const target = a.appointmentId ? await this.target(a.appointmentId, (grant ?? deny('verification_required')).customerId) : undefined;
     if (target) {

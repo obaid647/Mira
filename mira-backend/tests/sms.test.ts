@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import twilio from 'twilio';
 import { parseEnv } from '../src/config/env.js';
 import { bookingSms } from '../src/modules/notifications/booking-sms.js';
-import { confirmedWithSms } from '../src/modules/notifications/appointment-notifications.js';
-import { digest } from '../src/modules/appointments/verification.js';
+import { evaluatePreparedConfirmation, preparedTranscriptDigest } from '../src/modules/appointments/prepared-confirmation.js';
 import { SmsDispatcher } from '../src/modules/notifications/notification.service.js';
 import { TwilioSmsSender } from '../src/integrations/twilio/sms.service.js';
 import { createLogger } from '../src/utils/logger.js';
@@ -48,10 +47,22 @@ describe('SMS adapter and consent', () => {
     const ask = (question: string, answer = 'Yes'): NonNullable<CallContext['turns']> =>
       [{ role: 'agent', content: question }, { role: 'user', content: answer }];
     const action = 'May I book the appointment?';
-    expect(confirmedWithSms(ask(action), action, 0, digest([]), questions)).toEqual([]);
-    expect(confirmedWithSms([...ask(questions[0]!.question), ...ask(questions[1]!.question, 'No'), ...ask(action)],
-      action, 0, digest([]), questions)).toEqual(['appointment_updates']);
-    expect(confirmedWithSms(ask(action, 'Which date?'), action, 0, digest([]), questions)).toBeUndefined();
+    const proposal = { question: action, turnCount: 0, transcriptDigest: preparedTranscriptDigest([]) };
+    const evaluate = (turns: NonNullable<CallContext['turns']>) => evaluatePreparedConfirmation({ turns }, proposal, questions);
+    expect(evaluate(ask(action, 'Sure'))).toEqual({ status: 'confirmed', smsGranted: [] });
+    expect(evaluate([...ask(' MAY I SEND  UPDATES! '), ...ask(questions[1]!.question, 'No'), ...ask(action)])).toEqual({
+      status: 'confirmed', smsGranted: ['appointment_updates'],
+    });
+    expect(evaluate([...ask(questions[0]!.question, 'Okay'), ...ask(questions[1]!.question, 'Yes if it is free'), ...ask(action)]))
+      .toEqual({ status: 'confirmed', smsGranted: [] });
+    expect(evaluate([...ask(questions[1]!.question), ...ask(questions[0]!.question), ...ask(action)]))
+      .toEqual({ status: 'confirmed', smsGranted: [] });
+    expect(evaluate([...ask(questions[1]!.question), ...ask(questions[1]!.question, 'No'), ...ask(action)]))
+      .toEqual({ status: 'confirmed', smsGranted: [] });
+    expect(evaluate([...ask(questions[0]!.question), ...ask(action, 'Wait'), ...ask(action, 'Okay')]))
+      .toEqual({ status: 'confirmed', smsGranted: [] });
+    expect(evaluate(ask(questions[1]!.question))).toMatchObject({ status: 'confirmation_required', reason: 'readback_missing' });
+    expect(evaluate(ask(action, 'Which date?'))).toMatchObject({ status: 'confirmation_required', reason: 'reply_unclear' });
   });
 });
 

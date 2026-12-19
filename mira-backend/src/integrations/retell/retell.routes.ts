@@ -4,6 +4,7 @@ import type { BookingLock, Business, Store } from '../../types/domain.js';
 import type { Calendar } from '../google-calendar/calendar.types.js';
 import type { PrismaClient } from '../../generated/prisma/client.js';
 import type { Request, Response } from 'express';
+import type { Logger } from 'pino';
 import { AppointmentWorkflow, appointmentResult } from '../../modules/appointments/appointment.workflow.js';
 import type { AppointmentVerification } from '../../modules/appointments/verification.js';
 import { appointmentTools, type Outcome } from '../../modules/appointments/workflow.schema.js';
@@ -19,6 +20,7 @@ import { verifyServiceArea } from '../../modules/service-area/service-area.servi
 import { contextRequired, requirePublication } from '../../modules/configuration/configuration.policy.js';
 import { isStaffAction, StaffActions, verifiedContact } from '../../modules/leads/staff-actions.js';
 import { confirmed, digest } from '../../modules/appointments/verification.js';
+import type { ReportConfirmationFailure } from '../../modules/appointments/prepared-confirmation.js';
 import { withdrawTenantSms } from '../../modules/notifications/appointment-notifications.js';
 import { recipientResource } from '../../modules/notifications/notification.repository.js';
 import { approvedTransferDestination, assertCustomerActionsAllowed, classificationOutcome, effectiveClassification, logClassification, optOutOutcome,
@@ -27,10 +29,13 @@ import type { PricingService } from '../../modules/pricing/pricing.service.js';
 import { AppError } from '../../utils/errors.js';
 
 export function retellRoutes(env: Env, store: Store, calendar: Calendar, appointments: AppointmentService,
-  lock: BookingLock, now: () => Date, pricing?: PricingService, db?: PrismaClient, verification?: AppointmentVerification) {
+  lock: BookingLock, now: () => Date, logger: Logger, pricing?: PricingService, db?: PrismaClient, verification?: AppointmentVerification) {
   const router = Router();
   router.use(authenticate(env, store));
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  const confirmationDiagnostics = (tool: string, res: Response): ReportConfirmationFailure => reason => {
+    logger.info({ requestId: res.locals.requestId, tool, reason }, 'Prepared action confirmation failed');
+  };
   const assertCurrent = async (business: Business) => {
     const { versionId, revision } = requirePublication(business);
     if (!await store.publicationIsCurrent(business.id, versionId, revision)) throw contextRequired();
@@ -115,7 +120,8 @@ export function retellRoutes(env: Env, store: Store, calendar: Calendar, appoint
         if (name !== 'get_action_status' && (current.publication?.versionId !== context.configurationVersionId
           || current.publication?.revision !== context.publicationRevision)) throw contextRequired();
         if (call.lifecycleRank>=2 && name!=='get_action_status') return {status:'stale_action'} as const;
-        const staff = new StaffActions(db, store, current, context, call.id, now, assertBusiness, env.SMS_ENABLED);
+        const reportConfirmationFailure = confirmationDiagnostics(name, res);
+        const staff = new StaffActions(db, store, current, context, call.id, now, assertBusiness, env.SMS_ENABLED, reportConfirmationFailure);
         if (name === 'get_action_status') {
           const action = await staff.find((args as z.output<typeof appointmentTools.get_action_status>).action_token);
           if (action) return staff.view(action);
@@ -137,7 +143,7 @@ export function retellRoutes(env: Env, store: Store, calendar: Calendar, appoint
           await assertCustomerActionsAllowed(db, { businessId: business.id, callLogId: call.id });
         }
         const invoke=(assertHeld:()=>void)=>run(new AppointmentWorkflow(db!,store,calendar,appointments,current,context,call.id,
-          now,assertHeld,env.AREA_TOKEN_SECRET,env.SMS_ENABLED ? env.TWILIO_PHONE_NUMBER : undefined),args,current,context,call.id);
+          now,assertHeld,env.AREA_TOKEN_SECRET,env.SMS_ENABLED ? env.TWILIO_PHONE_NUMBER : undefined,reportConfirmationFailure),args,current,context,call.id);
         return current.calendarId && ['create_appointment','reschedule_appointment','cancel_appointment','get_action_status'].includes(name)
           ? calendarLock(current.calendarId,invoke) : invoke(assertBusiness);
       }));
@@ -162,7 +168,8 @@ export function retellRoutes(env: Env, store: Store, calendar: Calendar, appoint
         const call = await db.callLog.findFirst({ where: { businessId: business.id, retellCallId: context.callId } });
         if (!call || call.lifecycleRank >= 2) return { status: 'stale_action' };
         await assertCustomerActionsAllowed(db, { businessId: business.id, callLogId: call.id });
-        return new StaffActions(db, store, business, context, call.id, now, assertHeld, env.SMS_ENABLED).execute(args.action_token, kind);
+        return new StaffActions(db, store, business, context, call.id, now, assertHeld, env.SMS_ENABLED,
+          confirmationDiagnostics(name, res)).execute(args.action_token, kind);
       }));
       res.json(result);
     });
