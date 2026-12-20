@@ -47,9 +47,9 @@ describe('Interactive API documentation', () => {
     expect(spec.openapi).toBe('3.1.0');
     expect(spec.servers).toEqual([{ url: '/', description: 'This backend' }]);
     expect(Object.keys(spec.paths)).toEqual(expect.arrayContaining([
-      '/health', '/ready', '/api/retell/get-business-information', '/api/retell/resolve-service-request',
-      '/api/retell/search-business-knowledge', '/api/retell/calculate-estimate', '/api/retell/check-availability',
-      '/api/retell/access-appointments', '/api/retell/commit-action', '/api/webhooks/retell',
+      '/health', '/ready', '/api/retell/get-business-information', '/api/retell/calculate-estimate',
+      '/api/retell/check-availability', '/api/retell/access-appointments', '/api/retell/create-appointment',
+      '/api/retell/reschedule-appointment', '/api/retell/cancel-appointment', '/api/retell/create-lead', '/api/webhooks/retell',
     ]));
     const verifyRefs = (value: unknown) => {
       if (!value || typeof value !== 'object') return;
@@ -78,19 +78,17 @@ describe('Interactive API documentation', () => {
   it('retains runtime validation constraints and input defaults in request schemas', async () => {
     const { app } = setup();
     const { body: { components: { schemas } } } = await request(app).get('/openapi.json');
-    expect(schemas.commit_actionInput.additionalProperties).toBe(false);
-    expect(schemas.commit_actionInput.required).not.toContain('booking_request_id');
-    expect(schemas.commit_actionInput.properties).not.toHaveProperty('business_id');
-    expect(schemas.commit_actionInput.required).not.toContain('sms_consent');
-    expect(schemas.commit_actionInput.required).toEqual(['action_token']);
-    expect(schemas.commit_actionInput.properties.action_token.format).toBe('uuid');
-    expect(schemas.prepare_actionInput.properties.customer_phone).toMatchObject({type:'string',minLength:1,maxLength:40});
-    expect(schemas.prepare_actionInput.properties.customer_name.maxLength).toBe(120);
+    const booking = schemas.create_appointmentInput;
+    expect(booking.additionalProperties).toBe(false);
+    expect(booking.required).toEqual(['request_id', 'slot_id', 'customer_name', 'customer_phone']);
+    expect(booking.properties.slot_id.format).toBe('uuid');
+    expect(booking.properties.customer_phone).toMatchObject({type:'string',minLength:1,maxLength:40});
+    expect(booking.properties.customer_name.maxLength).toBe(120);
+    expect(booking.properties).not.toHaveProperty('sms_consent');
+    expect(booking.properties).not.toHaveProperty('business_id');
     expect(schemas.check_availabilityInput.properties.period).toMatchObject({ enum: ['morning', 'afternoon', 'evening', 'any'], default: 'any' });
-    expect(schemas.prepare_actionInput.properties).not.toHaveProperty('sms_consent');
-    expect(schemas.CalculateEstimateInput.additionalProperties).toBe(false);
-    expect(schemas.CalculateEstimateInput.properties.inputs.items.properties.fields.items.additionalProperties).toBe(false);
-    expect(schemas.prepare_actionInput.properties.urgency.enum).toContain('urgent');
+    expect(schemas.calculate_estimateInput.properties).not.toHaveProperty('pricing_context_id');
+    expect(schemas.calculate_estimateInput.properties.inputs.items.properties.fields.items.additionalProperties).toBe(false);
   });
 
   it('executes signed requests from the documented envelopes', async () => {
@@ -107,17 +105,16 @@ describe('Interactive API documentation', () => {
     }
     expect(calendar.inserts).toBe(0);
     await send('get-business-information').expect(200);
-    const matched = await signedTool(app, 'resolve_service_request', {
-      purpose: 'information', service_query: 'pipe repair', detail_field: 'inclusions',
+    const matched = await signedTool(app, 'get_business_information', {
+      service_query: 'pipe repair', detail_field: 'inclusions',
     }).expect(200);
     expect(matched.body.details.results[0].facts[0].field).toBe('inclusions');
-    await send('resolve-service-request', { service_ids: [matched.body.matches[0].service_id] }).expect(200)
-      .expect(({ body }) => expect(body).toMatchObject({ status: 'supported', matches: [{ service_id: 'pipe-repair' }],
-        pricing: { status: 'configuration_unavailable' } }));
-    await send('search-business-knowledge').expect(200);
-    await send('commit-action', { appointment_start: now().toISOString() }).expect(400);
+    await signedTool(app, 'get_business_information', { service_ids: [matched.body.matches[0].service_id] }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('supported'));
+    await signedTool(app, 'get_business_information', { question: 'Do you offer a warranty?' }).expect(200);
+    await send('create-appointment', { appointment_start: now().toISOString() }).expect(400);
     expect(calendar.inserts).toBe(0);
-    await send('commit-action').expect(503);
+    await send('create-appointment').expect(503);
     await request(app).post('/api/webhooks/retell').set('x-api-key', env.API_KEY).send({ event: 'call_ended' }).expect(401);
   });
 
@@ -131,9 +128,8 @@ describe('Interactive API documentation', () => {
 
   it('registers exactly the canonical Retell contract and rejects retired signed endpoints', async () => {
     const { app } = setup();
-    const expected = ['get_business_information', 'resolve_service_request', 'search_business_knowledge',
-      'calculate_estimate', 'check_availability', 'access_appointments', 'prepare_action', 'commit_action',
-      'get_action_status', 'handle_call_policy', 'record_sms_opt_out'].sort();
+    const expected = ['get_business_information', 'calculate_estimate', 'check_availability', 'access_appointments',
+      'create_appointment', 'reschedule_appointment', 'cancel_appointment', 'create_lead'].sort();
     const { body: spec } = await request(app).get('/openapi.json');
     const ops = Object.entries(spec.paths).filter(([path]) => path.startsWith('/api/retell/')).map(([, operation]) =>
       (operation as { post: { operationId: string } }).post.operationId).sort();
@@ -143,8 +139,8 @@ describe('Interactive API documentation', () => {
     expect(files.sort()).toEqual(expected.map(name => name + '.json'));
     for (const retired of ['get_services', 'get_service_details', 'verify_service_area', 'get_pricing_requirements',
       'log_knowledge_gap', 'start_appointment_verification', 'verify_appointment_customer', 'lookup_appointment',
-      'create_appointment', 'reschedule_appointment', 'cancel_appointment', 'create_lead', 'request_crew_followup',
-      'log_call_classification']) {
+      'resolve_service_request', 'search_business_knowledge', 'prepare_action', 'commit_action', 'get_action_status',
+      'handle_call_policy', 'record_sms_opt_out', 'request_crew_followup', 'log_call_classification']) {
       await signedTool(app, retired).expect(404);
     }
   });
@@ -152,11 +148,18 @@ describe('Interactive API documentation', () => {
   it('keeps generated Retell definitions aligned with the signed API contract', async () => {
     const { app } = setup();
     const { body: spec } = await request(app).get('/openapi.json');
+    const flow = JSON.parse(await readFile(new URL('../docs/retell-flow-draft.json', import.meta.url), 'utf8'));
+    expect(flow.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(Object.keys(retellArguments).sort());
+    expect(flow.nodes.find((node: { id: string }) => node.id === flow.start_node_id))
+      .toMatchObject({ type: 'function', tool_id: 'mira-get-business-information', wait_for_result: true });
     for (const name of Object.keys(retellArguments)) {
       const operation = spec.paths['/api/retell/' + name.replaceAll('_', '-')].post;
       const input = operation.requestBody.content['application/json'].schema.properties.args.$ref.split('/').at(-1);
       const { properties, required, additionalProperties } = spec.components.schemas[input];
       const definition = JSON.parse(await readFile(new URL('../docs/retell-functions/' + name + '.json', import.meta.url), 'utf8'));
+      const retellTool = flow.tools.find((tool: { name: string }) => tool.name === name);
+      expect(retellTool).toMatchObject({ method: 'POST', args_at_root: false, parameters: definition,
+        url: 'https://mira-staging.example/api/retell/' + name.replaceAll('_', '-') });
       expect(definition.required, name).toEqual(required);
       expect(definition.additionalProperties, name).toEqual(additionalProperties);
       const parameters = Object.fromEntries(Object.entries(definition.properties).map(([key, property]) => {

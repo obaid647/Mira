@@ -7,7 +7,6 @@ import type { Calendar, CalendarEvent } from '../src/integrations/google-calenda
 import { overlaps } from '../src/modules/appointments/availability.service.js';
 import { AppError } from '../src/utils/errors.js';
 import { parseEnv } from '../src/config/env.js';
-import type { NotificationStore, PendingSms, SmsResult } from '../src/modules/notifications/notification.repository.js';
 import { secretHash } from '../src/middleware/auth.js';
 export const now = () => new Date('2026-10-11T12:00:00Z');
 export const testEnv = () => ({ ...parseEnv({ NODE_ENV: 'test', CONFIGURATION_ENVIRONMENT: 'sandbox', OPERATOR_API_KEY: 'test-operator-key-that-is-long-enough-123456', DATABASE_URL: 'postgresql://localhost:5432/mira', DATABASE_SSL: 'false', RETELL_API_KEY: 'test-retell-key', LOG_LEVEL: 'silent' }), API_KEY: 'test-api-key-that-is-long-enough-123456' });
@@ -25,8 +24,7 @@ export const signedTool = (app: ReturnType<typeof createApp>, name: string, args
 };
 export const publication = (id: string): Publication => ({ versionId: id + '-v1', revision: 1, fixture: true,
   leadCapture: true, directBooking: true, serviceAreaCheck: false, areas: [], appointmentTypes: [{appointment_type_id:'DIRECT',name:'Visit',purpose:'direct',location:'on_site',duration_minutes:60,sourceRow:2,ai_bookable:true,staff_review_required:false}] });
-export class MemoryStore implements Store, NotificationStore {
-  notifications = new Map<string, PendingSms & { appointmentId: string; retellCallId: string | null; state: 'PENDING' | 'CLAIMED' | SmsResult['state']; twilioSid?: string; errorCode?: string }>();
+export class MemoryStore implements Store {
   businesses = new Map<string, Business>([['demo-business', { ...demoBusiness('demo-business', 'sample-calendar', 'agent-demo'), publication: publication('demo-business') }]]);
   serviceRecords:Service[] = demoServices().map(s=>({...s,profile:{externalId:s.id,sourceRow:2,appointmentTypeIds:['DIRECT']}}));
   knowledgeRecords: (KnowledgeEntry & { businessId: string; versionId: string })[] = [];
@@ -86,15 +84,6 @@ export class MemoryStore implements Store, NotificationStore {
     this.appointments.set(this.key(a.businessId, a.bookingRequestId), appointment);
     await this.markAttempt(a.bookingRequestId, a.businessId, 'CONFIRMED');
     return appointment;
-  }
-  async claimNext() {
-    const row = [...this.notifications.values()].find(n => n.state === 'PENDING' && (!n.retellCallId || (this.calls.get(n.retellCallId)?.rank ?? 0) >= 2));
-    if (!row) return null;
-    row.state = 'CLAIMED';
-    return { ...row };
-  }
-  async submit(notification: PendingSms, send: (input: PendingSms) => Promise<SmsResult>) {
-    Object.assign(this.notifications.get(notification.id)!, await send(notification));
   }
   async reservations(businessId: string, calendarId: string, range: Interval, exclude?: string) { return [...this.attempts.values()].filter(a => a.businessId === businessId && a.calendarId === calendarId && a.bookingRequestId !== exclude && a.state !== 'FAILED').map(a => ({ start: a.reservedStart, end: a.reservedEnd })).filter(a => overlaps(a, range)); }
   async unresolved(businessId: string) { return [...this.attempts.values()].filter(a => a.businessId === businessId && (a.state === 'PREPARED' || a.state === 'INSERTING')); }

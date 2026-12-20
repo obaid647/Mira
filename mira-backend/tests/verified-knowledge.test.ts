@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { evaluateCoverage, normalizeLocation } from '../src/modules/service-area/coverage.js';
-import { verifyAreaToken } from '../src/modules/service-area/service-area.service.js';
 import { sanitizeQuestionSummary } from '../src/modules/knowledge/knowledge.service.js';
 import type { KnowledgeEntry, ServiceAreaRule } from '../src/types/domain.js';
 import { createLogger } from '../src/utils/logger.js';
@@ -37,7 +36,7 @@ describe('Verified business knowledge', () => {
     addEntry({ questionId: 'FAQ02', answer: 'Credit cards are accepted for this service.', serviceId });
     addEntry({ questionId: 'FAQ03', answer: 'Call to confirm details.', question: 'How do I get ready?', questionAliases: [] });
     await signedTool(app, 'get_business_information').expect(200);
-    const query = (question: string, service_ids?: string[]) => signedTool(app, 'search_business_knowledge', { question, service_ids }).expect(200);
+    const query = (question: string, service_ids?: string[]) => signedTool(app, 'get_business_information', { question, service_ids }).expect(200);
     expect((await query('how can I pay')).body).toMatchObject({ status: 'verified', results: [{ answer: 'Credit cards and cash are accepted.' }] });
     expect((await query('HOW CAN I PAY?', [serviceId])).body).toMatchObject({ status: 'verified', results: [{
       service_id: serviceId, answer: 'Credit cards are accepted for this service.', sources: [{ question_id: 'FAQ02' }],
@@ -53,7 +52,7 @@ describe('Verified business knowledge', () => {
     addEntry({ questionId: 'FAQ01', answer: 'Credit cards accepted.', serviceId });
     await signedTool(app, 'get_business_information').expect(200);
     const args = { question: 'How can I pay?', service_ids: [serviceId, 'drain-cleaning'] };
-    const result = await signedTool(app, 'search_business_knowledge', args).expect(200);
+    const result = await signedTool(app, 'get_business_information', args).expect(200);
     expect(result.body.results).toMatchObject([{ service_id: serviceId, status: 'verified' },
       { service_id: 'drain-cleaning', status: 'missing', answer: null }]);
     expect([...store.gaps.values()]).toMatchObject([{ serviceId: 'drain-cleaning', reason: 'MISSING' }]);
@@ -81,7 +80,7 @@ describe('Verified business knowledge', () => {
       store.businesses.set(businessId, { ...business, publication: { ...business.publication!, revision: 2 } });
       return read(...args);
     });
-    const response = await signedTool(app, 'search_business_knowledge', { question: 'How can I pay?' }).expect(409);
+    const response = await signedTool(app, 'get_business_information', { question: 'How can I pay?' }).expect(409);
     expect(response.body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED');
     expect(response.body).not.toHaveProperty('results');
   });
@@ -90,9 +89,9 @@ describe('Verified business knowledge', () => {
     const { app, store } = setup();
     await signedTool(app, 'get_business_information').expect(200);
     const safe = { question: 'Do you offer a warranty?' };
-    await signedTool(app, 'search_business_knowledge', safe).expect(200);
-    await signedTool(app, 'search_business_knowledge', safe).expect(200);
-    await signedTool(app, 'search_business_knowledge', { ...safe, question: 'When is my appointment at 42 Sample Street?' }).expect(200);
+    await signedTool(app, 'get_business_information', safe).expect(200);
+    await signedTool(app, 'get_business_information', safe).expect(200);
+    await signedTool(app, 'get_business_information', { ...safe, question: 'When is my appointment at 42 Sample Street?' }).expect(200);
     expect([...store.gaps.values()].map(gap => gap.questionSummary)).toEqual(['Do you offer a warranty?', null]);
     expect(sanitizeQuestionSummary('When is jane smith’s appointment?')).toBeNull();
     expect(sanitizeQuestionSummary('Do you offer a warranty? example@example.test')).toBe('Do you offer a warranty?');
@@ -117,29 +116,20 @@ describe('Service area verification', () => {
     expect(evaluateCoverage([rule, scoped, longer], 'repair', location)).toMatchObject({ status: 'supported', sources: [{ area_id: 'allow' }] });
     expect(evaluateCoverage([rule, scoped], 'repair', { ...location, postal_code: 'A1A' })).toMatchObject({ status: 'unsupported' });
     expect(evaluateCoverage([rule, scoped, longer], 'repair', { ...location, postal_code: 'A1A' }))
-      .toMatchObject({ status: 'ambiguous', missing_fields: ['postal_code'] });
+      .toMatchObject({ status: 'missing_location', missing_fields: ['postal_code'] });
     expect(evaluateCoverage([rule, scoped], 'repair', { ...location, postal_code: undefined }))
-      .toMatchObject({ status: 'ambiguous', missing_fields: ['postal_code'] });
+      .toMatchObject({ status: 'missing_location', missing_fields: ['postal_code'] });
     expect(evaluateCoverage([rule, scoped], 'different-service', location)).toMatchObject({ status: 'supported', sources: [{ area_id: 'city' }] });
-    expect(evaluateCoverage([rule, { ...rule, area_id: 'conflict', supported: false }], 'repair', location).status).toBe('ambiguous');
+    expect(evaluateCoverage([rule, { ...rule, area_id: 'conflict', supported: false }], 'repair', location).status).toBe('conflict');
   });
 
-  it('binds the token to the authenticated call and publication, normalized scope, location, and expiry', async () => {
+  it('answers approved coverage without returning a token or internal workbook', async () => {
     const { app, store } = setup();
     store.serviceRecords[1]!.profile = { externalId: 'drain', sourceRow: 3 };
     await signedTool(app, 'get_business_information').expect(200);
-    const result = await signedTool(app, 'resolve_service_request', { purpose: 'coverage', location, service_ids: [serviceId, 'drain-cleaning'] }).expect(200);
+    const result = await signedTool(app, 'get_business_information', { location, service_ids: [serviceId, 'drain-cleaning'] }).expect(200);
     expect(result.body.coverage.status).toBe('supported');
-    const token: string = result.body.coverage.service_area.area_token;
-    expect(token).not.toContain('Example City');
-    const binding = { businessId, versionId, revision: 1, callId: 'call-test', serviceIds: ['drain-cleaning', serviceId],
-      location: { ...location, city: 'example city', postal_code: 'a1a-2b2' } };
-    expect(verifyAreaToken(token, secret, binding, now())).toBe(true);
-    for (const changed of [{ businessId: 'other' }, { callId: 'other-call' }, { revision: 2 }, { serviceIds: [serviceId] },
-      { location: { ...location, city: 'Another City' } }]) {
-      expect(verifyAreaToken(token, secret, { ...binding, ...changed }, now())).toBe(false);
-    }
-    expect(verifyAreaToken(token, secret, binding, new Date(now().getTime() + 300_000))).toBe(false);
-    expect(verifyAreaToken(token.replace(/\.[A-Za-z0-9_-]{43}$/, '.' + 'a'.repeat(43)), secret, binding, now())).toBe(false);
+    expect(result.body.coverage.sources).toContainEqual(expect.objectContaining({ area_id: 'city' }));
+    expect(JSON.stringify(result.body)).not.toContain('area_token');
   });
 });

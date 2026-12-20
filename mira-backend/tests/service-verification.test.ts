@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
-import { resolveServiceInput } from '../src/modules/services/service-request.schema.js';
+import { retellArguments } from '../src/integrations/retell/retell.schemas.js';
 import { createLogger } from '../src/utils/logger.js';
 import { demoBusiness, demoServices } from '../prisma/demo-data.js';
 import { FakeCalendar, MemoryLock, MemoryStore, now, signedTool, testEnv } from './helpers.js';
@@ -10,37 +10,33 @@ function setup() {
   const app = createApp({ env: testEnv(), store, calendar: new FakeCalendar(), lock: new MemoryLock(), logger: createLogger('silent'), now });
   const verify = async (service_query: string, agent_id = 'agent-demo') => {
     await signedTool(app, 'get_business_information').expect(200);
-    return signedTool(app, 'resolve_service_request', { purpose: 'information', service_query }, { call: { agent_id } });
+    return signedTool(app, 'get_business_information', { service_query }, { call: { agent_id } });
   };
   return { app, store, verify };
 }
 
 describe('Service resolution input', () => {
-  it.each(['estimate', 'booking'])('accepts exactly one valid scope for %s', purpose => {
+  it.each(['calculate_estimate', 'check_availability'] as const)('accepts exactly one valid scope for %s', name => {
+    const validator = retellArguments[name];
+    const required = name === 'calculate_estimate' ? { estimate_request_id: 'quote-1' } : {};
     const query = { service_query: 'pipe repair' };
     const ids = { service_ids: ['pipe-repair', 'drain-cleaning'] };
     for (const scope of [query, ids]) {
-      expect(resolveServiceInput.safeParse({ purpose, ...scope }).success).toBe(true);
+      expect(validator.safeParse({ ...required, ...scope }).success).toBe(true);
     }
     for (const scope of [{}, { ...query, ...ids }, { service_ids: [] }, { service_ids: ['pipe-repair', 'pipe-repair'] },
-      { service_ids: Array.from({ length: 9 }, (_, index) => `service-${index}`) }]) {
-      expect(resolveServiceInput.safeParse({ purpose, ...scope }).success).toBe(false);
+      { service_ids: Array.from({ length: 9 }, (_, index) => 'service-' + index) }]) {
+      expect(validator.safeParse({ ...required, ...scope }).success).toBe(false);
     }
-  });
-
-  it('requires a detail field for ID-based information requests', () => {
-    const args = { purpose: 'information', service_ids: ['pipe-repair'] };
-    expect(resolveServiceInput.safeParse(args).success).toBe(false);
-    expect(resolveServiceInput.safeParse({ ...args, detail_field: 'inclusions' }).success).toBe(true);
   });
 });
 
 describe('Service verification response', () => {
-  it.each(['estimate', 'booking'])('uses current service records by ID for %s and rejects any unavailable ID', async purpose => {
+  it('uses current service records by ID and rejects any unavailable ID', async () => {
     const { app, store, verify } = setup();
     const { body } = await verify('leaking pipe and blocked drain');
     const service_ids = body.matches.map((match: { service_id: string }) => match.service_id);
-    const resolve = () => signedTool(app, 'resolve_service_request', { purpose, service_ids });
+    const resolve = () => signedTool(app, 'get_business_information', { service_ids });
 
     const pipe = store.serviceRecords[0]!;
     pipe.name = 'Domestic Pipe Repair';

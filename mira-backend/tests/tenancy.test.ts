@@ -37,19 +37,19 @@ describe('Independent businesses', () => {
 
   it('requires successful current-version startup and verifies inbound called numbers', async () => {
     const { signed, store } = setup();
-    expect((await signed('resolve_service_request', { purpose: 'information', service_query: 'pipe' })).body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED');
+    expect((await signed('get_business_information', { service_query: 'pipe' })).body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED');
     expect((await signed('get_business_information', {}, 'agent-other', testEnv().API_KEY)).status).toBe(401);
     const mismatch = { call_type: 'phone_call', direction: 'inbound', to_number: '+15195550100' };
     expect((await signed('get_business_information', {}, undefined, undefined, undefined, mismatch)).status).toBe(401);
     const valid = { ...mismatch, to_number: '+15195550200' };
     const call = (name: string, args: object = {}) => signed(name, args, undefined, undefined, undefined, valid);
     expect((await call('get_business_information')).status).toBe(200);
-    expect((await call('resolve_service_request', { purpose: 'information', service_query: 'pipe repair' })).body.matches).toMatchObject([{ service_id: 'other:pipe-repair' }]);
-    expect((await call('resolve_service_request', { purpose: 'information', business_id: 'demo-business', service_query: 'pipe repair' })).status).toBe(400);
+    expect((await call('get_business_information', { service_query: 'pipe repair' })).body.matches).toMatchObject([{ service_id: 'other:pipe-repair' }]);
+    expect((await call('get_business_information', { business_id: 'demo-business', service_query: 'pipe repair' })).status).toBe(400);
     store.businesses.get('other')!.publication!.versionId = 'other-new';
-    expect((await call('resolve_service_request', { purpose: 'information', service_query: 'pipe repair' })).body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED');
+    expect((await call('get_business_information', { service_query: 'pipe repair' })).body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED');
     expect((await call('get_business_information')).body.configuration_version_id).toBe('other-new');
-    expect((await call('resolve_service_request', { purpose: 'information', service_query: 'pipe repair' })).status).toBe(200);
+    expect((await call('get_business_information', { service_query: 'pipe repair' })).status).toBe(200);
     expect((await signed('get_business_information', {}, 'agent-demo', testEnv().API_KEY)).status).toBe(401);
   });
 
@@ -80,6 +80,6 @@ describe('Independent businesses', () => {
     const { signed, store } = setup();
     vi.spyOn(store, 'callContext').mockRejectedValueOnce(new Error('private'));
     expect((await signed('get_business_information', {})).status).toBe(500);
-    expect((await signed('resolve_service_request', { purpose: 'information', service_query: 'pipe' })).body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED');
+    expect((await signed('get_business_information', { service_query: 'pipe' })).body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED');
   });
 });
