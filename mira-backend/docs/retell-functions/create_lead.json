@@ -5,7 +5,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "description": "Assign once for the confirmed write and reuse unchanged on retry. Use a new ID after a correction."
+      "description": "Assign once for this action and reuse unchanged with identical arguments on retry. Use a new ID for a new or corrected action."
     },
     "customer_phone": {
       "type": "string",
@@ -37,7 +37,7 @@
         "maxLength": 128
       },
       "uniqueItems": true,
-      "description": "Copy the IDs of the offered services in the complete, confirmed scope. Omit when supplying service_query."
+      "description": "Copy the IDs of the offered services in scope. Omit when supplying service_query."
     },
     "authorization": {
       "type": "string",
@@ -52,5 +52,5 @@
     "problem_description"
   ],
   "additionalProperties": false,
-  "description": "After confirming the request and approved callback number, save one lead. A manual quote or sales inquiry can be a lead. Wait for lead_recorded before saying it was saved."
+  "description": "Save a lead once the caller clearly wants staff follow-up and the callback number is known and authorized. A manual quote or sales inquiry can be a lead. Report success only on lead_recorded. Retry with the same request ID and arguments."
 }

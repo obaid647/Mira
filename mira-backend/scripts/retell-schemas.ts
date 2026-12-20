@@ -5,13 +5,13 @@ import { retellArguments } from '../src/integrations/retell/retell.schemas.js';
 
 const descriptions: Record<string, string> = {
   service_query: 'Preserve the caller’s service wording, alternatives and negations. Omit when supplying service_ids.',
-  service_ids: 'Copy the IDs of the offered services in the complete, confirmed scope. Omit when supplying service_query.',
+  service_ids: 'Copy the IDs of the offered services in scope. Omit when supplying service_query.',
   question: 'One question about a published business fact, service detail or policy.',
   fact: 'Select a published structured fact. Omit all arguments for startup.',
   location: 'Provide caller-supplied geography and any relevant street address. Keep the same known location across tools.',
   appointment_ref: 'Copy the appointment ID and revision from the verified listing and attach the grant from this call.',
   slot_id: 'Copy the selected ID from the most recent applicable check_availability result.',
-  request_id: 'Assign once for the confirmed write and reuse unchanged on retry. Use a new ID after a correction.',
+  request_id: 'Assign once for this action and reuse unchanged with identical arguments on retry. Use a new ID for a new or corrected action.',
   estimate_request_id: 'Assign once for this calculation and reuse unchanged on retry.',
   inputs: 'Send caller answers with approved field IDs and actual units. For a single service, service_id on the input row may be omitted.',
   authorization: 'Copy the private verification grant for this call.',

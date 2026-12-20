@@ -5,7 +5,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "description": "Assign once for the confirmed write and reuse unchanged on retry. Use a new ID after a correction."
+      "description": "Assign once for this action and reuse unchanged with identical arguments on retry. Use a new ID for a new or corrected action."
     },
     "appointment_ref": {
       "type": "object",
@@ -47,5 +47,5 @@
     "slot_id"
   ],
   "additionalProperties": false,
-  "description": "After confirming the original appointment and replacement time, move the original event in place. Retry with the same request ID and arguments."
+  "description": "Move the identified, verified appointment in place once the caller clearly wants to reschedule and selects a replacement slot. Report success only on rescheduled. Retry with the same request ID and arguments."
 }

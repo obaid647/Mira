@@ -5,7 +5,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "description": "Assign once for the confirmed write and reuse unchanged on retry. Use a new ID after a correction."
+      "description": "Assign once for this action and reuse unchanged with identical arguments on retry. Use a new ID for a new or corrected action."
     },
     "slot_id": {
       "type": "string",
@@ -42,5 +42,5 @@
     "customer_phone"
   ],
   "additionalProperties": false,
-  "description": "After a complete signed booking confirmation and immediate assent, book the selected slot. Supply a verified grant or an estimate reference when policy requires it. Reuse the same request ID and arguments after a timeout."
+  "description": "Book the selected slot once the caller clearly wants to book. If they requested a booking and pick an offered time, call this tool immediately once the required details are known. Supply a verification grant or estimate reference when required. Report success only on confirmed. Retry with the same request ID and arguments."
 }

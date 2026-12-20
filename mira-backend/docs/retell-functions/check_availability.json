@@ -36,7 +36,7 @@
         "maxLength": 128
       },
       "uniqueItems": true,
-      "description": "Copy the IDs of the offered services in the complete, confirmed scope. Omit when supplying service_query."
+      "description": "Copy the IDs of the offered services in scope. Omit when supplying service_query."
     },
     "service_query": {
       "type": "string",
@@ -194,5 +194,5 @@
       }
     ]
   },
-  "description": "Find up to three local slots for one new service selection or an authorized appointment reference. Omit dates to find the earliest choice. Keep the returned slot ID and spoken time together."
+  "description": "Find up to three local slots for one new service selection or an authorized appointment reference. Omit dates to find the earliest choice. Keep the returned slot ID and spoken time together. An availability inquiry only calls this search."
 }

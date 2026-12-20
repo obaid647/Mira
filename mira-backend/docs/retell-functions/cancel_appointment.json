@@ -5,7 +5,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "description": "Assign once for the confirmed write and reuse unchanged on retry. Use a new ID after a correction."
+      "description": "Assign once for this action and reuse unchanged with identical arguments on retry. Use a new ID for a new or corrected action."
     },
     "appointment_ref": {
       "type": "object",
@@ -40,5 +40,5 @@
     "appointment_ref"
   ],
   "additionalProperties": false,
-  "description": "After confirming the exact authorized appointment, cancel it. Retry with the same request ID and arguments."
+  "description": "Cancel the identified, verified appointment once the caller clearly requests cancellation. Report success only on cancelled. Retry with the same request ID and arguments."
 }
