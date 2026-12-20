@@ -60,7 +60,7 @@ To enable private customer verification, set `APPOINTMENT_VERIFICATION_ORIGIN` t
 
 A PostgreSQL session advisory lock serializes bookings per calendar. A durable booking attempt reserves the interval before the external insert. Stable request IDs, payload fingerprints, unique constraints, and deterministic Google event IDs make retries recoverable.
 
-Signed Retell bookings use an expiring slot and a durable operation bound to the tenant, call and configuration revision. Exact caller confirmation authorizes one mutation. The same call can complete multiple separately confirmed requests. See [Retell appointment setup](docs/retell-setup.md).
+Signed Retell bookings use an expiring slot and a durable operation bound to the tenant, call and configuration revision. Retell interprets when the caller has chosen to proceed, and Mira validates and executes each request. [Retell appointment setup](docs/retell-setup.md)
 
 ```powershell
 npm run bookings:reconcile -- --business <business-id>

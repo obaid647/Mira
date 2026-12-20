@@ -54,7 +54,7 @@ The developer confirms that the backend is stable and working as intended after 
 | Business information | Existing structured tenant configuration | Extend with verified question-specific retrieval |
 | Pricing | Single nullable price per service | Add versioned rate components, inputs and calculation engine |
 | Availability | Date required, one service, up to three slots | Add earliest/range search, appointment types and expiring slot IDs |
-| Booking | Existing create, idempotency, locking and recovery | Reuse commit/recovery logic; adapt to prepared actions |
+| Booking | Existing create, idempotency, locking and recovery | Reuse commit and recovery logic for direct writes |
 | Lookup/reschedule/cancel | Not implemented in inspected appointment service; status enum only CONFIRMED | Add authorization, lifecycle and provider update/delete support |
 | SMS | Booking confirmation outbox/worker, opt-in; shared platform sender | Extend for changes, reminders, opt-out and delivery tracking |
 | Leads | Existing create lead | Extend for project scope, estimate link and staff follow-up |
@@ -173,7 +173,7 @@ The additive migration `202612050001_pricing` creates the four pricing tables. O
 
 **Local validation.** `npm test` passed 214 tests. `npm run test:database` passed 44 tests on disposable PostgreSQL, including a populated Phase 3 upgrade, signed calls for two industries, tenant isolation, and calendar write recovery. The build, TypeScript check, Prisma validation and Retell schema generation passed.
 
-**Design decisions.** Published type policies determine booking and change permissions. Missing change permission requires staff. A slot is an offer, and a prepared action is an exact proposal with a five-minute maximum lifetime. External mutations are journaled before dispatch. Recovery verifies the original provider resource and operation metadata. Appointment history records change-notification intents for Phase 5.
+**Design decisions.** Published type policies determine booking and change permissions. Missing change permission requires staff. A slot is an offer with a five-minute lifetime. External mutations are journaled before dispatch. Recovery verifies the original provider resource and operation metadata. Appointment history records the change.
 
 
 Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.ts`, `booking-lock.ts`, existing booking attempts and `src/integrations/google-calendar/`. Do not bypass existing locks or create a second booking database.
@@ -184,11 +184,10 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 - [x] Extend availability to earliest, date and date-range search within tenant horizon; use tenant timezone, hours, notice, provider free/busy and persisted reservations. Keep results bounded (up to three), query efficiently and never invent availability on outage.
 - [x] Issue short-lived slot IDs bound to tenant, call, type, services, location, time and relevant config version. Recheck under lock on commit.
 
-### 4.2 Prepared actions and new bookings
+### 4.2 New bookings and the operation journal
 
-- [x] Add `PreparedAction` / action attempt records with tenant/call ownership, action type, frozen validated payload, request ID, expiry, consent and result state. Implement `prepare_action` and `get_action_status`.
-- [x] Require explicit confirmation of exact action; validate evidence from authenticated call context rather than trusting a model boolean alone. If reliable evidence is unavailable, use staff fallback. Invalidate or replace preparation on caller correction/withdrawal. Never let a token authorize a different action or scope.
-- [x] Adapt appointment creation to consume prepared action tokens and use existing booking service/idempotency/recovery. Return success only after authoritative commit.
+- [x] Journal appointment writes with tenant and call ownership, operation type, validated payload, request ID and outcome. Use the existing booking service, idempotency and recovery. Return success after Calendar and database confirmation.
+- [x] Trust the authenticated Retell agent to interpret the caller's booking intent and slot choice. Keep backend validation of the request and separate consent for private verification SMS.
 
 ### 4.3 Existing appointment verification and lookup
 
@@ -198,10 +197,10 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 ### 4.4 Reschedule and cancel
 
 - [x] Extend appointment status/state/version and audit history. Add calendar update/delete support to `calendar.types.ts` and implementation, plus fake providers. Handle provider failures, uncertain outcomes and reconciliation. Preserve original appointment if new slot cannot be secured; never claim changes before consistency is verified.
-- [x] Implement rescheduling and cancellation via prepared actions. Revalidate customer authorization, appointment version, policy and slot under existing business/calendar locks. Use durable operation IDs; repeated requests return the recorded outcome.
+- [x] Implement direct rescheduling and cancellation. Revalidate customer authorization, appointment revision, policy and slot under existing business and Calendar locks. Use durable operation IDs and return the recorded outcome on retries.
 - [x] Reconcile provider and database divergence before retrying. Avoid blind repeats after timeouts. Cancel pending old reminders and queue authorized change notices transactionally.
 
-**Tests:** two callers compete for same slot; earliest search with no date; tenant timezone and DST; disconnected calendar; stale/expired token; changed mind; wrong tenant/customer; reschedule conflict preserves original; duplicate cancellation; provider succeeded but response lost; process restart recovery.
+**Tests.** Two callers compete for a slot. Cover earliest search, tenant timezone and DST, disconnection, expired slots and verification grants, unauthorized customers and tenants, conflicting moves, duplicate cancellation, and recovery when the provider acts but its response is lost.
 
 **Done when:** a caller can book, verify, find, reschedule and cancel approved visits safely, with no double booking or cross-tenant leakage. The shared booking workflow works for distinct tenant configurations.
 
@@ -220,7 +219,7 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 ### 5.2 Leads and staff handoff
 
-- [x] Use prepared actions for lead capture and staff follow-up. Store caller-authorized callback contact and tenant-checked references. Expose durable outcomes through `get_action_status`.
+- [x] Capture leads through `create_lead`. Store caller-authorized callback contact and tenant-checked references. Return the durable outcome on an identical retry.
 - [x] Add the authenticated staff queue, status history, and notification review. Send to published staff destinations, support approved callback expectations, and gate transfer on the published destination and hours plus a staging attestation.
 
 ### 5.3 Marketing and safety
@@ -232,13 +231,15 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 ## Phase 6 — Retell agent integration
 
-**Implementation status.** The eight-tool contract, direct write journal, generated schemas, and reusable draft are implemented locally. Node 24 type checking, 226 unit tests, and 41 disposable PostgreSQL tests passed. Hosted inbound acceptance remains open.
+**Implementation status.** The eight-tool contract, direct write journal, generated schemas, and Retell setup instructions are implemented locally. Hosted inbound acceptance remains open.
+
+**Local validation.** Node 24 passed 226 unit and HTTP tests and 45 disposable PostgreSQL tests, including a populated migration, direct writes, duplicate and conflicting requests, private verification, and Calendar recovery. TypeScript checking, Prisma validation, and Retell schema generation passed.
 
 - [x] Consolidate approved business facts, service matching, knowledge and coverage in the business-information tool. Resolve estimate and availability scope in a single request and retain evidence in Mira.
-- [x] Execute the four confirmed writes directly using signed transcript evidence. Preserve customer verification, appointment ownership, scoped retries and read-only reconciliation after uncertain outcomes.
+- [x] Execute the four ordinary writes after Retell determines intent. Preserve customer verification, appointment ownership, scoped retries and read-only reconciliation after uncertain outcomes. Migration `202612200001_direct_write_consent` removes the journal constraint on transcript evidence and preserves operation history.
 - [x] Retire optional SMS dispatch. Preserve verification texts, inbound suppression, provider status callbacks, and historical records. Suppress queued optional SMS during coordinated cutover.
-- [x] Generate eight schemas and an unpublished Conversation Flow definition from the same server validators.
-- [ ] Run the hosted acceptance scenarios on two inbound staging numbers, including confirmed readbacks, browser verification, response wording, call counts and a dedicated Calendar and sender.
+- [x] Generate eight tool schemas from the server validators and document the conversation rules for updating the Retell draft.
+- [ ] Run the hosted acceptance scenarios on two inbound staging numbers, including natural time selection, direct moves and cancellations, lead capture, SMS and browser verification, response wording, call counts, and a dedicated Calendar and sender.
 - [ ] Drain the previous release and switch the backend and matching agent after staging passes. Keep the prior matched artifacts through staging. [Staging and cutover](retell-setup.md)
 
 ## 4. Canonical Retell API map

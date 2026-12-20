@@ -38,8 +38,8 @@ Record the business IDs, test timestamps, sanitized results and appointment/even
 
 Follow the [Retell staging setup](retell-setup.md) and [Calendar recovery runbook](booking-recovery.md). Keep hosted observations separate from automated test results.
 
-- Confirm a new booking, move and cancellation using the exact spoken target. Interrupt a readback midway with an apparent affirmative, correct a time, and decline a proposal. Verify zero mutations until the correct fresh confirmation.
+- Ask to book and then select an offered time. Verify that the agent sends one booking request as soon as it has the required details. Move and cancel an identified appointment using natural requests. Try availability-only inquiries, ambiguous choices, interruptions, corrections and declines. Verify that the agent writes only after the intended action and details are clear.
 - On a private lookup, ask SMS consent before using the phone. Press Confirm verification in the private browser and fetch the first page immediately. Test link expiration, grant expiration, a second caller and a different tenant.
 - Cause a response to be lost after Calendar acts. Retry with the same tool, request ID and arguments and check that the same event is recovered without a duplicate event or appointment revision.
-- Verify the backend records one approved lead for a manual quote and collects only missing facts. Compare the observed request counts with the staging acceptance table.
+- Request a callback about a manual quote. Verify that the agent collects only missing facts and the backend records one lead. Compare the observed request counts with the staging acceptance table.
 - Confirm only verification generates outbound SMS. Check inbound opt-out, fresh signed consent after an opt-in, and the signed provider status receipt.
