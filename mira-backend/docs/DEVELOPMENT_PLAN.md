@@ -236,12 +236,13 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 **Implementation status.** The eight-tool contract, direct write journal, generated schemas, and Retell setup instructions are implemented locally. Hosted inbound acceptance remains open.
 
-**Local validation.** Node 24 passed 226 unit and HTTP tests and 45 disposable PostgreSQL tests, including a populated migration, direct writes, duplicate and conflicting requests, private verification, and Calendar recovery. TypeScript checking, Prisma validation, and Retell schema generation passed.
+**Local validation.** Node 24 passed 256 unit and HTTP tests and 48 disposable PostgreSQL tests, including time-aware availability, a verified same-day move, tenant isolation, duplicate and conflicting writes, and Calendar recovery. TypeScript checking, Prisma Client generation, and Retell schema generation passed.
 
 - [x] Consolidate approved business facts, service matching, knowledge and coverage in the business-information tool. Resolve estimate and availability scope in a single request and retain evidence in Mira.
 - [x] Execute the four ordinary writes after Retell determines intent. Preserve customer verification, appointment ownership, scoped retries and read-only reconciliation after uncertain outcomes. Migration `202612200001_direct_write_consent` removes the journal constraint on transcript evidence and preserves operation history.
 - [x] Retire optional SMS dispatch. Preserve verification texts, inbound suppression, provider status callbacks, and historical records. Suppress queued optional SMS during coordinated cutover.
 - [x] Generate eight tool schemas from the server validators and document the conversation rules for updating the Retell draft.
+- [x] Add local preferred times and inclusive start bounds to availability. Rank exact starts and alternatives using the existing Calendar query and expose the existing slot expiry for reuse. [API contract](api.md#appointment-availability) · [Appointment subagent instructions](retell-setup.md#appointment-subagent-instructions-for-the-retell-draft)
 - [ ] Run the hosted acceptance scenarios on two inbound staging numbers, including natural time selection, direct moves and cancellations, lead capture, SMS and browser verification, response wording, call counts, and a dedicated Calendar and sender.
 - [ ] Drain the previous release and switch the backend and matching agent after staging passes. Keep the prior matched artifacts through staging. [Staging and cutover](retell-setup.md)
 
@@ -251,7 +252,7 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 |---|---|
 | get_business_information | Startup, approved business facts, scope, coverage and FAQs |
 | calculate_estimate | Deterministic non-binding estimates |
-| check_availability | Eligible local times and original-scope reschedule search |
+| check_availability | Eligible local starts with time preferences and original-scope reschedule search |
 | access_appointments | Consented browser verification, grants and appointment pages |
 | create_appointment | Confirmed booking |
 | reschedule_appointment | Verified update of an existing event |

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { exactlyOneSelection, serviceIds, serviceSelectionConstraint, serviceSelectionFields } from '../services/service.schema.js';
 import { serviceLocation } from '../service-area/service-area.schema.js';
 import { phoneSchema } from '../../utils/phone.js';
+import { startMinuteBounds } from './availability.service.js';
 
 const id = z.uuid();
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -9,6 +10,7 @@ const requestId = text(128);
 const revision = z.number().int().positive();
 const appointmentRef = z.strictObject({ appointment_id: id, revision, authorization: id });
 const newBookingOnly = ['service_ids', 'service_query', 'appointment_type_id', 'location', 'authorization'] as const;
+const localTime = z.string().length(5).regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Use 24-hour time in HH:mm format.');
 const dates = {
   date: z.iso.date().optional(),
   date_from: z.iso.date().optional(),
@@ -21,6 +23,9 @@ export type ActionKind = typeof actionKinds[number];
 export const appointmentTools = {
   check_availability: z.strictObject({
     ...dates, ...serviceSelectionFields,
+    preferred_time: localTime.optional(),
+    time_from: localTime.optional(),
+    time_to: localTime.optional(),
     appointment_ref: appointmentRef.optional(),
     appointment_type_id: text(80).optional(),
     location: serviceLocation.partial({ country: true }).extend({ address: text(500).optional() }).optional(),
@@ -29,7 +34,11 @@ export const appointmentTools = {
     ? newBookingOnly.every(field => args[field] === undefined)
     : exactlyOneSelection(args), 'Provide a service selection for booking or an authorized appointment reference for a move.')
     .refine(args => args.date ? !args.date_from && !args.date_to : Boolean(args.date_from) === Boolean(args.date_to),
-      'Provide a single date or both dates of a range.').meta({
+      'Provide a single date or both dates of a range.')
+    .refine(args => {
+      const { first, last } = startMinuteBounds(args);
+      return first <= last;
+    }, 'Provide a time range that is in order and overlaps the selected period.').meta({
         oneOf: [
           { ...serviceSelectionConstraint, not: { required: ['appointment_ref'] } },
           { required: ['appointment_ref'], not: { anyOf: newBookingOnly.map(field => ({ required: [field] })) } },
@@ -96,7 +105,10 @@ const availabilityOutcomes = [
     location_label: z.string().optional(),
     estimate_required: z.boolean(),
     fee_policy: z.string().optional(),
-    available_slots: z.array(z.strictObject({ start: dateTime, end: dateTime, slot_id: id, spoken_time: z.string() })).max(3),
+    expires_at: dateTime.optional(),
+    available_slots: z.array(z.strictObject({
+      start: dateTime, end: dateTime, slot_id: id, spoken_time: z.string(), matches_preferred_time: z.boolean().optional(),
+    })).max(3),
   }),
 ] as const;
 const writeOutcomes = [

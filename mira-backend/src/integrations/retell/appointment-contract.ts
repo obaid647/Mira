@@ -12,8 +12,8 @@ export const retellContract = {
     example: { service_ids: ['VERIFIED_SERVICE_ID'], estimate_request_id: 'estimate-1', inputs: [] },
   },
   check_availability: {
-    description: 'Find up to three local slots for one new service selection or an authorized appointment reference. Omit dates to find the earliest choice. Keep the returned slot ID and spoken time together. An availability inquiry only calls this search.',
-    example: { service_ids: ['VERIFIED_SERVICE_ID'] },
+    description: 'Find up to three slots for a service selection or an authorized appointment reference. Include known local dates and use preferred_time for an exact start, time_from or time_to for inclusive start bounds, and period for a part of the day. Times use 24-hour HH:mm in the business timezone. Exact matches come first. A false matches_preferred_time marks an alternative. Reuse matching unexpired slots for the same scope and search again when none satisfies the new request. For an availability-only inquiry, use this search alone.',
+    example: { service_ids: ['VERIFIED_SERVICE_ID'], preferred_time: '10:00' },
   },
   access_appointments: {
     description: 'Ask exactly "May I send a verification text to the number ending in XXXX?" and wait for an explicit yes before sending a phone. After browser confirmation, send the challenge ID to fetch page one. Send the grant and optional cursor for later pages.',

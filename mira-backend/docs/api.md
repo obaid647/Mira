@@ -10,7 +10,7 @@ All eight routes accept a POST under /api/retell/. Send the tenant tools key as 
 |---|---|
 | get-business-information | Send empty arguments at startup. For details, send an approved fact selector, a specific question, a service selection, or the scope and location for a coverage decision. |
 | calculate-estimate | Supply service IDs or one service query, applicable location, raw input values and units, and a stable estimate_request_id. |
-| check-availability | Provide a service selection, optional appointment type and location, or an appointment_ref for a move. Supply one local date, both dates of an inclusive range, or omit dates for the earliest options. |
+| check-availability | Provide a service selection with applicable appointment type and location, or an `appointment_ref` for a move. Search one local date, an inclusive date range, or the booking window using optional start-time preferences. |
 | access-appointments | Send a consented phone, then the browser-confirmed challenge_id. Send authorization and after for later pages. |
 | create-appointment | Submit `slot_id`, `customer_name`, `customer_phone` and `request_id` once the caller clearly intends to book the selected slot. Include `estimate_id` and `authorization` when policy requires them. |
 | reschedule-appointment | Submit `appointment_ref`, the replacement `slot_id` and `request_id` once the caller clearly intends to move that appointment to the new time. |
@@ -21,6 +21,24 @@ Startup returns public contacts, local hours, capability flags and offered servi
 
 Coverage uses country, region, city and postal code as applicable. Canadian province and territory names are equivalent to their standard abbreviations. Ask for the fields returned by missing_location. Use the unsupported_location or coverage_conflict outcome as returned. Availability retains the confirmed location on the slot and loads the original location from the appointment on a move.
 
+## Appointment availability
+
+Use `date` for one local date or `date_from` and `date_to` for an inclusive range. Omit the dates to search from today through the business's booking horizon. Enter time preferences as 24-hour `HH:mm` in the business timezone. Each bound applies to the start time on each searched date. The appointment can end after `time_to` if it still fits operating hours and buffer rules.
+
+| Caller request | Time arguments |
+|---|---|
+| Wednesday at 10 AM | `preferred_time: "10:00"` |
+| Wednesday after 11 AM | `time_from: "11:00"` |
+| Wednesday before 3 PM | `time_to: "15:00"` |
+| Wednesday between 2 and 4 PM | `time_from: "14:00"`, `time_to: "16:00"` |
+| Wednesday afternoon | `period: "afternoon"` |
+
+Bounds are inclusive and combine with `period`. Morning starts at `00:00`, afternoon at `12:00`, and evening at `17:00`. The default `any` covers the full day. Malformed times, reversed bounds, and bounds that have no overlap with `period` return HTTP 400 `INVALID_REQUEST`.
+
+The response contains up to three slots. With `preferred_time`, exact local starts come first, followed by alternatives ranked by the absolute difference in local clock minutes. Equal distances use chronological order. If the preferred time falls outside the allowed bounds or period, all returned slots are alternatives. Each slot includes `matches_preferred_time` for a preferred-time search. Without a preferred time, slots are returned in chronological order. An empty result has status `no_availability`.
+
+Each available slot carries a `slot_id`, local start and end timestamps, and `spoken_time`. The result's `expires_at` applies to all returned IDs. Reuse an unexpired ID for the same call and appointment scope when its local start meets the caller's latest request. Appointment writes revalidate the selected slot. For a move or cancellation, use the `appointment_id`, `revision` and `authorization` from the verified listing. [Retell setup guide](retell-setup.md)
+
 ## Estimates and writes
 
 Estimates use exact backend arithmetic. Copy the approved field IDs. Send decimal quantities as strings with the caller's actual unit, booleans as JSON booleans, and explicitly unknown values as `null`. For multiple services, include `service_id` on every input row. Mira accepts unambiguous matches to approved IDs and labels. Equivalent names or symbols, such as `ft²` for a configured square-foot field, map to the approved unit ID at a 1:1 ratio.
@@ -29,7 +47,7 @@ Send the location fields listed at startup with the first calculation. A partial
 
 For a correction, keep the valid answers and known location, replace the unresolved entries, and resend the full request with the same `estimate_request_id`. Ask the caller when their intended field, measurement, or location is unclear. After an `estimated` result, use the same ID to retry the same request and a new ID for changed details. HTTP 400 indicates malformed input. A successful estimate includes the range, currency, tax status and assumptions. The range is preliminary and requires staff review. Mira manages pricing contexts and coverage evidence internally.
 
-Availability returns up to three expiring slot IDs and local display times. For a move or cancellation, use the `appointment_id`, `revision` and `authorization` from the verified listing. Retell interprets intent from the conversation. Selecting a time after requesting a booking is enough to proceed when the required details are known. Use only `check_availability` if the caller just asks which appointment times are open. Ask for clarification if the action, appointment or time is ambiguous. [Retell setup guide](retell-setup.md)
+Retell interprets intent from the conversation. Selecting a time after requesting a booking is enough to proceed when the required details are known. Use only `check_availability` if the caller just asks which appointment times are open. Ask for clarification if the action, appointment or time is ambiguous.
 
 Report a booking on `confirmed`, a move on `rescheduled`, a cancellation on `cancelled`, and a saved lead on `lead_recorded`. Successful appointment results reflect verified Calendar state and a committed database change. `booking_conflict` means the requested time is no longer usable. `provider_unavailable` means the provider could not complete or validate the operation. `operation_pending` means the outcome remains unverified.
 

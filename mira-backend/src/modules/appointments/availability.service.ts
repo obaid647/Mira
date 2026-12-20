@@ -57,18 +57,45 @@ export async function occupied(store: Store, calendar: Calendar, b: Business, ra
 }
 export interface SearchWindow {
   date?: string; date_from?: string; date_to?: string; period: 'morning'|'afternoon'|'evening'|'any';
+  preferred_time?: string; time_from?: string; time_to?: string;
 }
+
+const periodBounds = {
+  any: [0, 24 * 60 - 1],
+  morning: [0, 12 * 60 - 1],
+  afternoon: [12 * 60, 17 * 60 - 1],
+  evening: [17 * 60, 24 * 60 - 1],
+} as const;
+
+function minuteOfDay(time: string) {
+  return Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+}
+
+export function startMinuteBounds(input: Pick<SearchWindow, 'period' | 'time_from' | 'time_to'>) {
+  const [first, last] = periodBounds[input.period];
+  return {
+    first: input.time_from === undefined ? first : Math.max(first, minuteOfDay(input.time_from)),
+    last: input.time_to === undefined ? last : Math.min(last, minuteOfDay(input.time_to)),
+  };
+}
+
+type AvailableSlot = Interval & { matchesPreferredTime?: boolean };
+
 export async function findSlots(store:Store,calendar:Calendar,b:Business,service:Service,input:SearchWindow,now:Date,
-  replacing?:{bookingRequestId:string;googleCalendarEventId:string;startTime:Date;endTime:Date}):Promise<Interval[]> {
+  replacing?:{bookingRequestId:string;googleCalendarEventId:string;startTime:Date;endTime:Date}):Promise<AvailableSlot[]> {
   if ((input.date && (input.date_from || input.date_to)) || !!input.date_from !== !!input.date_to) throw invalid('Choose a date or an inclusive range.');
   const today=DateTime.fromJSDate(now,{zone:b.timezone}).startOf('day');
   const from=localDay(b,input.date??input.date_from??today.toISODate()!,now);
   const last=localDay(b,input.date??input.date_to??today.plus({days:b.bookingHorizonDays}).toISODate()!,now);
   if (last<from) throw invalid('The end date precedes the start date.');
   const busy=await occupied(store,calendar,b,{start:from.toJSDate(),end:last.plus({days:1}).toJSDate()},replacing?.bookingRequestId,replacing);
-  const slots:Interval[]=[];
   const step=b.slotIntervalMinutes*60000, duration=(service.durationMinutes??0)*60000;
-  if (!duration) return slots;
+  if (!duration) return [];
+
+  const bounds = startMinuteBounds(input);
+  const preferred = input.preferred_time === undefined ? undefined : minuteOfDay(input.preferred_time);
+  const ranked: { slot: AvailableSlot; distance: number }[] = [];
+  const results = () => ranked.map(({ slot }) => slot);
   const before=b.bufferBeforeMinutes*60000, after=b.bufferAfterMinutes*60000;
   const earliest=now.getTime()+b.minimumNoticeMinutes*60000;
   busy.sort((a,b)=>a.start.getTime()-b.start.getTime());
@@ -85,16 +112,25 @@ export async function findSlots(store:Store,calendar:Calendar,b:Business,service
           ms=grid(+conflict.end+before);
           continue;
         }
-        const start=new Date(ms);
-        ms+=step;
-        const local=DateTime.fromJSDate(start,{zone:b.timezone});
-        if (+start===replacing?.startTime.getTime() || local.getPossibleOffsets().length!==1) continue;
-        const period=local.hour<12?'morning':local.hour<17?'afternoon':'evening';
-        if(input.period!=='any' && input.period!==period) continue;
-        slots.push({start,end:new Date(+start+duration)});
-        if (slots.length===3) return slots;
+        const start = ms;
+        ms += step;
+        if (start === replacing?.startTime.getTime()) continue;
+        const local = DateTime.fromMillis(start, { zone: b.timezone });
+        const minute = local.hour * 60 + local.minute;
+        if (minute < bounds.first || minute > bounds.last) continue;
+
+        const distance = preferred === undefined ? 0 : Math.abs(minute - preferred);
+        // The scan is chronological, so a later slot cannot win a tie with a retained slot.
+        if (distance >= (ranked[2]?.distance ?? Infinity) || local.getPossibleOffsets().length !== 1) continue;
+        ranked.push({ distance, slot: {
+          start: new Date(start), end: new Date(start + duration),
+          matchesPreferredTime: preferred === undefined ? undefined : distance === 0,
+        } });
+        ranked.sort((a, b) => a.distance - b.distance || +a.slot.start - +b.slot.start);
+        if (ranked.length > 3) ranked.pop();
+        if (ranked[2]?.distance === 0) return results();
       }
     }
   }
-  return slots;
+  return results();
 }

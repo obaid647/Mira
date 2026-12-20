@@ -351,7 +351,17 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
 
   it('books directly after the caller selects an offered time, preserving tenant, call and slot isolation', async () => {
     const [first, second] = await Promise.all([fixture('painting'), fixture('bicycle')]);
-    const availability = (await first.search().expect(200)).body;
+    const busy = vi.spyOn(first.calendar, 'busy');
+    const availability = (await first.search({ date: '2026-10-12', preferred_time: '14:00' }).expect(200)).body;
+    expect(busy).toHaveBeenCalledOnce();
+    expect(availability).toMatchObject({
+      status: 'available', timezone: 'America/Toronto', expires_at: new Date(+first.clock.time + 300000).toISOString(),
+      available_slots: [
+        { start: '2026-10-12T14:00:00.000-04:00', matches_preferred_time: true },
+        { start: '2026-10-12T13:45:00.000-04:00', matches_preferred_time: false },
+        { start: '2026-10-12T14:15:00.000-04:00', matches_preferred_time: false },
+      ],
+    });
     const args = first.bookingArgs(availability);
     expect(first.calendar.inserts).toBe(0);
     expect(await first.db.prisma.appointmentAction.count()).toBe(0);
@@ -383,6 +393,23 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(await first.db.prisma.smsNotification.count()).toBe(0);
   });
 
+  it('returns only eligible local alternatives when the preferred time is outside the range', async () => {
+    const h = await fixture('bicycle');
+    const date = '2026-10-12';
+    const r = await h.search({ date, preferred_time: '13:00', time_from: '14:00', time_to: '14:15' }).expect(200);
+    expect(r.body).toMatchObject({
+      status: 'available', timezone: 'America/Vancouver',
+      available_slots: [
+        { start: '2026-10-12T14:00:00.000-07:00', matches_preferred_time: false },
+        { start: '2026-10-12T14:15:00.000-07:00', matches_preferred_time: false },
+      ],
+    });
+    const empty = await h.search({ date, time_from: '14:07', time_to: '14:07' }).expect(200);
+    expect(empty.body).toMatchObject({ status: 'no_availability', available_slots: [] });
+    expect(empty.body).not.toHaveProperty('expires_at');
+    expect(h.calendar.inserts).toBe(0);
+  });
+
   it('rejects competing offers for the same Calendar time and rejects expired offers', async () => {
     const h = await fixture();
     const availability = (await h.search().expect(200)).body;
@@ -394,7 +421,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       .expect(({ body }) => expect(body.status).toBe('confirmed'));
     await h.send('create_appointment', h.bookingArgs(competing), undefined, otherCall, h.otherApp).expect(200)
       .expect(({ body }) => expect(body.status).toBe('booking_conflict'));
-    h.clock.time = new Date(+h.clock.time + 300001);
+    h.clock.time = new Date(availability.expires_at);
     await h.send('create_appointment', h.bookingArgs(availability, 1)).expect(200)
       .expect(({ body }) => expect(body.status).toBe('stale_slot'));
     expect(h.calendar.inserts).toBe(1);
@@ -448,9 +475,17 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const firstPage = (await h.send('access_appointments', { authorization }).expect(200)).body;
     const appointment = firstPage.appointments[0];
     const appointment_ref = { appointment_id: appointment.appointment_id, revision: appointment.revision, authorization };
-    const available = (await h.send('check_availability', { appointment_ref, date: '2026-10-19' }).expect(200)).body;
+    const busy = vi.spyOn(h.calendar, 'busy');
+    const busyExcept = vi.spyOn(h.calendar, 'busyExcept');
+    const available = (await h.send('check_availability', {
+      appointment_ref, date: '2026-10-12', preferred_time: '09:15',
+    }).expect(200)).body;
     expect(available.status).toBe('available');
+    expect(busy).toHaveBeenCalledOnce();
+    expect(busyExcept).toHaveBeenCalledOnce();
     const slot = available.available_slots[0];
+    expect(slot).toMatchObject({ start: '2026-10-12T09:15:00.000-04:00', matches_preferred_time: true });
+    expect(available.available_slots.map((option: { start: string }) => option.start)).not.toContain(appointment.start);
     const move = { request_id: 'move-1', appointment_ref, slot_id: slot.slot_id };
     const doMove = h.calendar.move.bind(h.calendar);
     const moved = vi.spyOn(h.calendar, 'move');

@@ -44,6 +44,27 @@
       "maxLength": 500,
       "description": "Preserve the caller’s service wording, alternatives and negations. Omit when supplying service_ids."
     },
+    "preferred_time": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 5,
+      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+      "description": "Requested start in 24-hour HH:mm in the business timezone. The tool ranks exact matches first, then nearby alternatives within the allowed dates and times."
+    },
+    "time_from": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 5,
+      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+      "description": "Earliest acceptable start, inclusive, in 24-hour HH:mm in the business timezone."
+    },
+    "time_to": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 5,
+      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+      "description": "Latest acceptable start, inclusive, in 24-hour HH:mm in the business timezone."
+    },
     "appointment_ref": {
       "type": "object",
       "properties": {
@@ -194,5 +215,5 @@
       }
     ]
   },
-  "description": "Find up to three local slots for one new service selection or an authorized appointment reference. Omit dates to find the earliest choice. Keep the returned slot ID and spoken time together. An availability inquiry only calls this search."
+  "description": "Find up to three slots for a service selection or an authorized appointment reference. Include known local dates and use preferred_time for an exact start, time_from or time_to for inclusive start bounds, and period for a part of the day. Times use 24-hour HH:mm in the business timezone. Exact matches come first. A false matches_preferred_time marks an alternative. Reuse matching unexpired slots for the same scope and search again when none satisfies the new request. For an availability-only inquiry, use this search alone."
 }

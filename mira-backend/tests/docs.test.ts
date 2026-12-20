@@ -86,7 +86,12 @@ describe('Interactive API documentation', () => {
     expect(booking.properties.customer_name.maxLength).toBe(120);
     expect(booking.properties).not.toHaveProperty('sms_consent');
     expect(booking.properties).not.toHaveProperty('business_id');
-    expect(schemas.check_availabilityInput.properties.period).toMatchObject({ enum: ['morning', 'afternoon', 'evening', 'any'], default: 'any' });
+    const availability = schemas.check_availabilityInput;
+    expect(availability.properties.period).toMatchObject({ enum: ['morning', 'afternoon', 'evening', 'any'], default: 'any' });
+    for (const field of ['preferred_time', 'time_from', 'time_to']) {
+      expect(availability.required ?? []).not.toContain(field);
+      expect(availability.properties[field]).toMatchObject({ type: 'string', minLength: 5, maxLength: 5, pattern: expect.any(String) });
+    }
     expect(schemas.calculate_estimateInput.properties).not.toHaveProperty('pricing_context_id');
     expect(schemas.calculate_estimateInput.properties.inputs.items.properties.fields.items.additionalProperties).toBe(false);
   });
@@ -116,6 +121,21 @@ describe('Interactive API documentation', () => {
     expect(calendar.inserts).toBe(0);
     await send('create-appointment').expect(503);
     await request(app).post('/api/webhooks/retell').set('x-api-key', env.API_KEY).send({ event: 'call_ended' }).expect(401);
+  });
+
+  it.each([
+    { preferred_time: '9:00' },
+    { preferred_time: '10:00\n' },
+    { preferred_time: '10 AM' },
+    { time_from: '24:00' },
+    { time_to: '11:60' },
+    { time_from: '14:00', time_to: '11:00' },
+    { period: 'morning', time_from: '12:00' },
+    { period: 'afternoon', time_to: '11:59' },
+  ])('rejects invalid time constraints in signed availability requests %j', async preference => {
+    const { app } = setup();
+    const response = await signedTool(app, 'check_availability', { service_query: 'pipe repair', ...preference }).expect(400);
+    expect(response.body.error_code).toBe('INVALID_REQUEST');
   });
 
   it('documents empty startup arguments and does not expose tenant identifiers', async () => {

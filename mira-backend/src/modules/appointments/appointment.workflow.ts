@@ -225,8 +225,11 @@ export class AppointmentWorkflow {
       location_label: this.locationLabel(t, scope.address),
       estimate_required: t.estimate_required === true,
       fee_policy: t.fee_policy ?? undefined,
-      available_slots: saved.map(s => ({ slot_id: s.id, start: this.local(s.startTime), end: this.local(s.endTime),
-        spoken_time: this.spokenTime(s.startTime) }))
+      expires_at: saved.length ? expiresAt.toISOString() : undefined,
+      available_slots: saved.map((s, index) => ({
+        slot_id: s.id, start: this.local(s.startTime), end: this.local(s.endTime), spoken_time: this.spokenTime(s.startTime),
+        matches_preferred_time: slots[index]!.matchesPreferredTime,
+      }))
     };
   }
   private async slot(id: string | undefined, a?: Target) {
