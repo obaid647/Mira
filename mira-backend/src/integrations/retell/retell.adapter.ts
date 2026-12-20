@@ -7,7 +7,7 @@ import { AppError, invalid } from '../../utils/errors.js';
 import { optionalCaller } from '../../utils/phone.js';
 import { authorize, type AuthenticatedRequest, unauthorized } from '../../middleware/auth.js';
 import { contextRequired } from '../../modules/configuration/configuration.policy.js';
-import { retellArguments, type RetellFunction } from './retell.schemas.js';
+import { directWriteTools, retellArguments, type RetellFunction } from './retell.schemas.js';
 
 export type RawRequest = Request & { rawBody?: Buffer };
 export const callSchema = z.object({ call_id: z.string().min(1).max(200), agent_id: z.string().min(1).max(200), from_number: z.string().max(50).optional(), to_number: z.string().max(50).optional(), call_type: z.enum(['phone_call', 'web_call']).optional(), direction: z.enum(['inbound', 'outbound']).optional() });
@@ -31,7 +31,6 @@ const transcriptDeliverySchema = z.array(z.object({
   metadata: z.object({ interrupted: z.boolean().optional(), is_backchannel: z.boolean().optional() }).nullish(),
   words: z.array(z.object({ start: wordTime, end: wordTime })).nullish(),
 }));
-const preparedActionTools = new Set(['prepare_action', 'commit_action']);
 export async function verifySignature(req: RawRequest, env: Env): Promise<void> {
   const signature = req.get('x-retell-signature');
   const timestamp = /^v=(\d+),d=([a-f0-9]+)$/i.exec(signature ?? '')?.[1];
@@ -47,13 +46,12 @@ export async function adaptFunction<Name extends RetellFunction>(req: RawRequest
   authorize((req as AuthenticatedRequest).principal, business.id, 'tools');
   if (Object.hasOwn(envelope.args, 'business_id')) throw invalid('Business identity is assigned from the signed call.');
   const publication = business.publication;
-  if (name !== 'record_sms_opt_out'
-    && (!publication || (env.CONFIGURATION_ENVIRONMENT !== 'sandbox' && (publication.fixture || business.isSampleData)))) {
+  if (!publication || (env.CONFIGURATION_ENVIRONMENT !== 'sandbox' && (publication.fixture || business.isSampleData))) {
     throw new AppError('BUSINESS_CONFIGURATION_UNPUBLISHED', 'Business information is currently unavailable.', 503);
   }
   const args = retellArguments[name].parse(envelope.args) as z.output<(typeof retellArguments)[Name]>;
   const transcript = transcriptSchema.safeParse(req.body.call?.transcript_object).data;
-  const checkDelivery = preparedActionTools.has(name);
+  const checkDelivery = directWriteTools.has(name) || name === 'access_appointments';
   const delivery = checkDelivery && transcript ? transcriptDeliverySchema.safeParse(transcript).data : undefined;
   const context = {
     turns: transcript?.map(({ role, content }) => ({ role, content })),
@@ -66,6 +64,6 @@ export async function adaptFunction<Name extends RetellFunction>(req: RawRequest
     inboundPhone: envelope.call.call_type !== 'web_call' && !!envelope.call.to_number,
     configurationVersionId: publication?.versionId, publicationRevision: publication?.revision };
   const startup = name === 'get_business_information' && !Object.keys(args).length;
-  if (!startup && name !== 'get_action_status' && name !== 'record_sms_opt_out' && !await store.callContext(business.id, context)) throw contextRequired();
+  if (!startup && !directWriteTools.has(name) && !await store.callContext(business.id, context)) throw contextRequired();
   return { args, context, business };
 }

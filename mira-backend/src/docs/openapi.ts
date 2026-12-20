@@ -1,16 +1,14 @@
 import { z } from 'zod';
-import { appointmentTools, outcome } from '../modules/appointments/workflow.schema.js';
+import { outcome } from '../modules/appointments/workflow.schema.js';
 import { appointmentVerificationPath } from '../modules/appointments/verification.js';
 import { appointmentVerificationConfirmation } from '../modules/appointments/verification.routes.js';
-import { appointmentContract, communicationsContract } from '../integrations/retell/appointment-contract.js';
-import { callPolicyOutcome, optOutOutcome } from '../modules/calls/reception-policy.js';
+import { retellContract } from '../integrations/retell/appointment-contract.js';
 import { hoursSchema } from '../modules/businesses/business.schema.js';
 import { callSchema } from '../integrations/retell/retell.adapter.js';
 import { retellArguments, type RetellFunction } from '../integrations/retell/retell.schemas.js';
 import { webhookPayloadSchema } from '../modules/calls/call.webhook.js';
 import { managementPaths, managementSchemas } from './management.openapi.js';
 import { businessFacts } from '../modules/businesses/business.service.js';
-import { resolveServiceOutcome } from '../modules/services/service-request.schema.js';
 import { estimateResponse } from '../modules/pricing/pricing.schema.js';
 
 const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
@@ -31,8 +29,41 @@ const factValue = z.union([hoursSchema, z.object(publicContact), z.string(), z.a
   appointment_type_id: z.string(), name: z.string(), purpose: z.enum(['direct', 'assessment']),
   location: z.enum(['on_site', 'at_business', 'remote']), duration_minutes: z.number().int(),
 }))]).nullable();
+const serviceChoice = z.object({ service_id: z.string(), name: z.string() });
+const estimateQuestion = z.object({ field_id: z.string(), question: z.string(), unit: z.string().optional(), allowed_values: z.array(z.string()) });
 const knowledgeResultStatus = z.enum(['verified', 'missing', 'conflict']);
 const knowledgeSource = z.object({ question_id: z.string(), section: z.string(), paragraph: z.number().int().positive() });
+
+const knowledgeResult = z.object({ ...publication, status: z.enum(['verified', 'missing', 'conflict', 'unavailable']),
+  results: z.array(z.object({ service_id: z.string().nullable(), status: knowledgeResultStatus, answer: z.string().nullable(), sources: z.array(knowledgeSource) })),
+});
+const businessResult = z.union([
+  z.object({
+    ...publication, name: z.string(), ...publicContact, timezone: z.string(), operating_hours: hoursSchema,
+    current_local_time: z.iso.datetime({ offset: true }), services: z.array(serviceChoice.extend({ estimate_questions: z.array(estimateQuestion).optional() })),
+    service_count: z.number().int(), services_truncated: z.boolean(),
+    capabilities: z.object({
+      appointment_booking: z.boolean(), direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.boolean(),
+      knowledge_search: z.boolean(), customer_verification: z.boolean(), verification_required: z.boolean(), service_area_check: z.boolean(),
+    }),
+    sources: workbookSources,
+  }),
+  z.object({ ...publication, fact: z.enum(businessFacts), status: z.enum(['verified', 'missing']), value: factValue, sources: workbookSources }),
+  knowledgeResult,
+  z.object({
+    ...publication, status: z.enum(['supported', 'ambiguous', 'partial', 'unsupported', 'unavailable']),
+    matches: z.array(serviceChoice), candidates: z.array(serviceChoice.extend({ offered: z.boolean() })),
+    unresolved: z.array(z.object({ query: z.string(), reason: z.string() })),
+    coverage: z.object({ status: z.enum(['supported', 'unsupported', 'conflict', 'missing_location', 'unavailable']),
+      missing_fields: z.array(z.string()).optional(), sources: workbookSources }).optional(),
+    knowledge: knowledgeResult.optional(),
+    details: z.object({ status: z.enum(['verified', 'missing']), results: z.array(serviceChoice.extend({
+      status: z.enum(['verified', 'missing']), facts: z.array(z.object({ field: z.string(), value: z.string().nullable() })),
+      sources: workbookSources,
+    })) }).optional(),
+    estimate_questions: z.array(z.object({ service_id: z.string(), fields: z.array(estimateQuestion) })).optional(),
+  }),
+]);
 
 export function createOpenApiDocument(now: Date) {
   const errors = {
@@ -63,8 +94,8 @@ export function createOpenApiDocument(now: Date) {
       title: 'Mira API', version: '0.6.0',
       description: [
         'Retell functions require a tenant tools key and a fresh Retell signature over the exact request body. The backend resolves the tenant from the signed agent and called number. Start with get_business_information.',
-        'Use IDs from verified service matches. Select an opaque slot and prepare the exact action before requesting confirmation.',
-        '**Calculating an estimate and creating appointments or leads perform real writes.** Reuse the same estimate_request_id and arguments, or the original prepared action token, on retry. Agreed booking confirmation SMS is dispatched after the call.',
+        'Use the published service IDs or one service query. Obtain signed caller confirmation immediately before a direct write.',
+        'Retry an estimate or write with the same request identifier and identical arguments. SMS is used only for customer verification.',
       ].join('\n\n'),
     },
     servers: [{ url: '/', description: 'This backend' }],
@@ -105,25 +136,15 @@ export function createOpenApiDocument(now: Date) {
           },
         },
       },
-      '/api/retell/get-business-information': { post: functionOperation('get_business_information', 'Get business information',
-        'BusinessInput', 'BusinessInformation', {}, 'An empty startup request loads the published context. After startup, select a fact to retrieve that field and its sources.') },
-      '/api/retell/resolve-service-request': { post: functionOperation('resolve_service_request', 'Resolve a requested service',
-        'ResolveServiceInput', 'ResolveService', { purpose: 'estimate', service_ids: ['VERIFIED_SERVICE_ID'] },
-        'Provide either a service query or verified service IDs from matches. IDs can be used for coverage, estimates, bookings, and information with detail_field. Every ID must be offered in the current business publication. Use the full confirmed scope and the returned area evidence for downstream actions.') },
-      '/api/retell/search-business-knowledge': { post: functionOperation('search_business_knowledge', 'Find an approved answer', 'KnowledgeSearchInput', 'KnowledgeSearch',
-        { question: 'How should I prepare for the visit?' }, 'Returns approved answers with DOCX provenance and records unresolved scopes automatically.') },
-      '/api/retell/calculate-estimate': { post: functionOperation('calculate_estimate', 'Calculate a preliminary, non-binding estimate',
-        'CalculateEstimateInput', 'Estimate', { pricing_context_id: '00000000-0000-4000-8000-000000000001', service_ids: ['VERIFIED_SERVICE_ID'],
-          estimate_request_id: 'estimate:1', inputs: [{ service_id: 'VERIFIED_SERVICE_ID', fields: [{ field_id: 'quantity', value: '1.5', unit: 'hour' }] }] },
-        'Only an estimated status includes a range. State its tax status and assumptions. Every range is preliminary, based on details supplied, subject to change and requires staff review before becoming an official quote. Reuse the request ID and arguments for a retry.') },
-      ...Object.fromEntries(Object.entries(appointmentContract).map(([name,spec])=>[
-        '/api/retell/'+name.replaceAll('_','-'),{post:functionOperation(name as RetellFunction,name.replaceAll('_',' '),name+'Input','AppointmentOutcome',spec.example,spec.description)},
-      ])),
-      ...Object.fromEntries(Object.entries(communicationsContract).map(([name, spec]) => [
-        '/api/retell/' + name.replaceAll('_', '-'), { post: functionOperation(name as RetellFunction, name.replaceAll('_', ' '),
-          name + 'Input', name === 'handle_call_policy' ? 'CallPolicyOutcome' : 'SmsOptOutOutcome',
-          spec.example, spec.description) },
-      ])),
+      ...Object.entries(retellContract).reduce<Record<string, unknown>>((paths, [key, spec]) => {
+        const name = key as RetellFunction;
+        const response = name === 'get_business_information' ? 'BusinessInformation'
+          : name === 'calculate_estimate' ? 'Estimate' : 'AppointmentOutcome';
+        paths['/api/retell/' + name.replaceAll('_', '-')] = {
+          post: functionOperation(name, name.replaceAll('_', ' '), name + 'Input', response, spec.example, spec.description),
+        };
+        return paths;
+      }, {}),
       ...Object.fromEntries(['inbound', 'status'].map(action => ['/api/webhooks/twilio/' + action, { post: {
         tags: ['Webhooks'], operationId: 'twilioSms' + action, summary: action === 'inbound' ? 'Receive a sender opt-out or opt-in' : 'Track SMS provider delivery',
         security: [{ TwilioSignature: [] }],
@@ -153,34 +174,13 @@ export function createOpenApiDocument(now: Date) {
       },
       schemas: {
         ...managementSchemas,
-        BusinessInput: inputSchema(retellArguments.get_business_information),
-        ResolveServiceInput: inputSchema(retellArguments.resolve_service_request),
-        ResolveService: inputSchema(resolveServiceOutcome),
-        KnowledgeSearchInput: inputSchema(retellArguments.search_business_knowledge),
-        CalculateEstimateInput: inputSchema(retellArguments.calculate_estimate),
+        ...Object.fromEntries(Object.entries(retellArguments).map(([name, schema]) => [name + 'Input', inputSchema(schema)])),
         Estimate: inputSchema(estimateResponse),
-        ...Object.fromEntries(Object.entries(appointmentTools).map(([name,schema])=>[name+'Input',inputSchema(schema)])),
-        AppointmentOutcome:inputSchema(outcome),
-        ...Object.fromEntries(Object.keys(communicationsContract).map(name => [name + 'Input', inputSchema(retellArguments[name as keyof typeof communicationsContract])])),
-        CallPolicyOutcome: inputSchema(callPolicyOutcome),
-        SmsOptOutOutcome: inputSchema(optOutOutcome),
+        AppointmentOutcome: inputSchema(outcome),
         RetellCall: inputSchema(callSchema), WebhookInput: inputSchema(webhookPayloadSchema),
         Health: inputSchema(z.object({ success, status: z.literal('ok') })),
         Ready: inputSchema(z.object({ success, status: z.literal('ready') })),
-        BusinessInformation: inputSchema(z.union([z.object({
-          ...publication, name: z.string(), ...publicContact,
-          marketing_email: z.null(), staff_term: z.string().nullable(), timezone: z.string(), operating_hours: hoursSchema,
-          service_area: z.array(z.string()), current_local_time: z.iso.datetime({ offset: true }),
-          capabilities: z.object({
-            appointment_booking: z.boolean(), direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.boolean(), knowledge_search: z.boolean(),
-            customer_verification: z.boolean(), transfer: z.boolean(), reminders: z.boolean(), service_area_check: z.boolean(),
-            sms_updates: z.boolean(), staff_followup: z.boolean(), marketing_redirection: z.boolean(),
-          }),
-          sources: workbookSources,
-        }), z.object({ ...publication, fact: z.enum(businessFacts), status: z.enum(['verified', 'missing']), value: factValue, sources: workbookSources })])),
-        KnowledgeSearch: inputSchema(z.object({ ...publication, status: z.enum(['verified', 'missing', 'conflict', 'unavailable']),
-          results: z.array(z.object({ service_id: z.string().nullable(), status: knowledgeResultStatus, answer: z.string().nullable(), sources: z.array(knowledgeSource) })),
-        })),
+        BusinessInformation: inputSchema(businessResult),
         Error: inputSchema(z.object({ success: z.literal(false), error_code: z.string(), message: z.string(), request_id: z.string() })),
       },
     },
