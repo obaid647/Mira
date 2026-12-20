@@ -50,15 +50,15 @@ export async function adaptFunction<Name extends RetellFunction>(req: RawRequest
     throw new AppError('BUSINESS_CONFIGURATION_UNPUBLISHED', 'Business information is currently unavailable.', 503);
   }
   const args = retellArguments[name].parse(envelope.args) as z.output<(typeof retellArguments)[Name]>;
-  const transcript = transcriptSchema.safeParse(req.body.call?.transcript_object).data;
-  const checkDelivery = directWriteTools.has(name) || name === 'access_appointments';
-  const delivery = checkDelivery && transcript ? transcriptDeliverySchema.safeParse(transcript).data : undefined;
+  const checkSmsConsent = name === 'access_appointments' && typeof envelope.args.phone === 'string';
+  const transcript = checkSmsConsent ? transcriptSchema.safeParse(req.body.call?.transcript_object).data : undefined;
+  const delivery = transcript ? transcriptDeliverySchema.safeParse(transcript).data : undefined;
   const context = {
     turns: transcript?.map(({ role, content }) => ({ role, content })),
     turnDelivery: delivery?.map(({ metadata, words }) => ({
       interrupted: metadata?.interrupted, backchannel: metadata?.is_backchannel,
       start: words?.[0]?.start ?? undefined, end: words?.at(-1)?.end ?? undefined,
-    })) ?? (checkDelivery ? null : undefined),
+    })) ?? (checkSmsConsent ? null : undefined),
     callId: envelope.call.call_id, agentId: envelope.call.agent_id,
     callerNumber: optionalCaller(envelope.call.from_number),
     inboundPhone: envelope.call.call_type !== 'web_call' && !!envelope.call.to_number,

@@ -90,7 +90,7 @@ export function retellRoutes(env: Env, store: Store, calendar: Calendar, appoint
         }, args, db, verification);
       }));
       if (result.status === 'confirmation_required') {
-        logger.info({ requestId: res.locals.requestId, tool: name }, 'Caller confirmation required');
+        logger.info({ requestId: res.locals.requestId, tool: name }, 'SMS verification consent required');
       }
       res.json(result);
     });

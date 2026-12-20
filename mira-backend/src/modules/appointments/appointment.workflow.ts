@@ -14,7 +14,6 @@ import { fingerprint } from '../../utils/identity.js';
 import { findSlots, occupied, reserved, overlaps, validateSlot } from './availability.service.js';
 import { bookingLocationMatches, AppointmentService } from './appointment.service.js';
 import { digest } from './verification.js';
-import { confirmationEvidence } from './confirmation.js';
 import { frozenPayload, outcome, slotScope, type ActionKind, type Outcome, type SearchInput, type WriteInput } from './workflow.schema.js';
 
 const json = (v: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(v));
@@ -42,7 +41,7 @@ function originalServices(appointment: Pick<Target, 'items' | 'service'>) {
 }
 const grantScope = (kind: ActionKind) => ({ CREATE_APPOINTMENT: 'create', RESCHEDULE_APPOINTMENT: 'reschedule', CANCEL_APPOINTMENT: 'cancel' })[kind];
 export const directRequestId = (kind: string, requestId: string) => 'direct:' + digest([kind, requestId]);
-export const requestConflict = () => new AppError('IDEMPOTENCY_CONFLICT', 'Use the original request ID and confirmed details for a retry.', 409);
+export const requestConflict = () => new AppError('IDEMPOTENCY_CONFLICT', 'Retry with the original request ID and arguments.', 409);
 const sameIds = (a: string[], b: string[]) => digest([...a].sort()) === digest([...b].sort());
 
 // One session is used only inside the tenant lock, with the selected calendar locked for mutations.
@@ -287,6 +286,10 @@ export class AppointmentWorkflow {
       return this.status(existing.id, true);
     }
     if (!allowNew) deny('stale_action');
+    if (await this.db.appointmentAction.findFirst({
+      where: { ...owner, kind, fingerprint: payloadFingerprint, state: { in: [...activeStates, 'COMPLETED'] } },
+      select: { id: true },
+    })) throw requestConflict();
     if (!this.business.calendarId) throw calendarUnavailable();
 
     const ref = input.kind === 'CREATE_APPOINTMENT' ? undefined : input.appointment_ref;
@@ -302,21 +305,6 @@ export class AppointmentWorkflow {
       await this.estimate(input.estimate_id, s!.scope, type);
     }
     const services = target ? originalServices(target) : s!.services.map(service => ({ id: service.id, name: service.name }));
-    const location = this.locationLabel(type, s?.scope.address ?? target?.serviceAddress ?? undefined);
-    const subject = type.name + ' for ' + services.map(service => service.name).join(' and ');
-    let action: string;
-    if (input.kind === 'CREATE_APPOINTMENT') {
-      action = 'book ' + subject + ' on ' + this.spokenTime(s!.row.startTime)
-        + (location ? ' at ' + location : '') + ' for ' + input.customer_name + ' on ' + input.customer_phone;
-    } else {
-      action = (s ? 'move ' : 'cancel ') + subject + ' on ' + this.spokenTime(target!.startTime)
-        + (target!.serviceAddress ? ' at ' + target!.serviceAddress : '') + (s ? ' to ' + this.spokenTime(s.row.startTime) : '');
-    }
-    const question = 'Should I ' + action + (type.fee_policy ? ', with this policy: ' + type.fee_policy : '') + '?';
-    const confirmed = confirmationEvidence(this.context, question);
-    if (!confirmed) return { status: 'confirmation_required', question };
-    const evidence = digest(confirmed);
-    if (await this.db.appointmentAction.findFirst({ where: { ...owner, kind, evidence } })) throw requestConflict();
     const pending = await this.db.appointmentAction.findFirst({
       where: { businessId: binding.businessId, state: { in: [...activeStates] },
         ...(target ? { appointmentId: target.id } : { callLogId: binding.callLogId, kind }) },
@@ -343,7 +331,7 @@ export class AppointmentWorkflow {
     }
     this.assertHeld();
     const journal = await this.db.appointmentAction.create({ data: {
-      ...binding, kind, requestId, fingerprint: payloadFingerprint, state: 'EXECUTING', evidence,
+      ...binding, kind, requestId, fingerprint: payloadFingerprint, state: 'EXECUTING',
       payload: json({ typeId: type.appointment_type_id, typeName: type.name, services,
         calendarId: this.business.calendarId, googleSubject: this.business.googleSubject ?? null }),
       appointmentId: target?.id, appointmentRevision: target?.revision,
@@ -357,7 +345,8 @@ export class AppointmentWorkflow {
         await this.bookings.createLocked({
           business_id: binding.businessId, booking_request_id: journal.id, service_id: s.selected.id,
           customer_name: input.customer_name, customer_phone: input.customer_phone, service_address: s.scope.address ?? '',
-          calendar_location: location, problem_description: type.name, appointment_start: s.row.startTime.toISOString(),
+          calendar_location: this.locationLabel(type, s.scope.address),
+          problem_description: type.name, appointment_start: s.row.startTime.toISOString(),
         }, this.business, this.context, this.assertHeld, s.selected);
         return this.view(await this.db.appointmentAction.findUniqueOrThrow({ where: { id: journal.id } }));
       }
@@ -437,7 +426,7 @@ export class AppointmentWorkflow {
   async status(id: string, recheckReviewed = false): Promise<Outcome> {
     const a = await this.db.appointmentAction.findFirst({ where: this.owner(id) });
     if (!a) deny('stale_action');
-    if (a.state !== 'UNCERTAIN' && a.state !== 'EXECUTING' && !(recheckReviewed && a.state === 'REVIEW' && a.evidence)) return this.view(a);
+    if (a.state !== 'UNCERTAIN' && a.state !== 'EXECUTING' && !(recheckReviewed && a.state === 'REVIEW')) return this.view(a);
     const p = frozenPayload.parse(a.payload);
     if (p.calendarId !== this.business.calendarId || p.googleSubject !== (this.business.googleSubject ?? null)) {
       return { status: 'operation_pending', reason: 'original_calendar_unavailable' };

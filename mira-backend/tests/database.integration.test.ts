@@ -461,12 +461,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       location: { address: '123 Example St', country: 'CA' }, date: '2026-10-12' }).expect(200);
     const slot = available.body.available_slots[0];
     const action = { request_id: 'visit', slot_id: slot.slot_id, customer_name: 'Example Caller', customer_phone: '+15195550123' };
-    const data = available.body;
-    const question = 'Should I book ' + data.appointment_type + ' for ' + data.services[0].name + ' on ' + slot.spoken_time
-      + (data.location_label ? ' at ' + data.location_label : '') + ' for Example Caller on +15195550123?';
-    const booked = await send(bicycle, 'create_appointment', action, {
-      call: { transcript_object: [{ role: 'agent', content: question }, { role: 'user', content: 'Yes' }] },
-    }).expect(200);
+    const booked = await send(bicycle, 'create_appointment', action).expect(200);
     expect(booked.body.status).toBe('confirmed');
     const appointment = await db1.prisma.appointment.findUniqueOrThrow({ where: { id: booked.body.appointment_id } });
     expect(appointment).toMatchObject({ businessId: bicycle, serviceId: bikeService.service_id });

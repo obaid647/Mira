@@ -14,6 +14,7 @@ import { FakeCalendar, now, signedTool, testEnv } from './helpers.js';
 import { fixtureRows, makeWorkbook } from './fixtures/configuration.js';
 import type { CallContext } from '../src/types/domain.js';
 import { appointmentVerificationPath } from '../src/modules/appointments/verification.js';
+import { CalendarWriteError } from '../src/integrations/google-calendar/calendar.errors.js';
 
 type Db = ReturnType<typeof createDatabase>;
 type Turns = NonNullable<CallContext['turns']>;
@@ -62,7 +63,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const app = launch(db), otherApp = launch(peer);
     const inbound = '+1519555' + String(2000 + ++inboundSequence);
     await db.prisma.businessPhoneNumber.create({ data: { businessId: id, number: inbound } });
-    const send = (tool: string, args: object = {}, turns: SignedTurns | null = [], call = id, server = app) =>
+    const send = (tool: string, args: object = {}, turns?: SignedTurns, call = id, server = app) =>
       signedTool(server, tool, args, { key: id, call: { agent_id: 'agent-' + id, call_id: call, transcript_object: turns,
         call_type: 'phone_call', direction: 'inbound', from_number: phone, to_number: inbound } });
     await db.prisma.businessApiKey.create({ data: { businessId: id, kind: 'tools', label: 'test', secretHash: secretHash(id) } });
@@ -113,19 +114,13 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       const signature = twilio.getExpectedTwilioSignature(env.TWILIO_AUTH_TOKEN!, env.TWILIO_WEBHOOK_ORIGIN! + path, form);
       return request(app).post(path).type('form').set('X-Twilio-Signature', signed ? signature : 'wrong').send(form);
     };
-    const proposal = (availability: any, index = 0, args: object = {}, customerPhone = phone) => {
-      const slot = availability.available_slots[index];
-      const question = 'Should I book ' + availability.appointment_type + ' for '
-        + availability.services.map((service: { name: string }) => service.name).join(' and ') + ' on ' + slot.spoken_time
-        + (availability.location_label ? ' at ' + availability.location_label : '') + ' for Fixture caller on ' + customerPhone
-        + (availability.fee_policy ? ', with this policy: ' + availability.fee_policy : '') + '?';
-      return { question, args: { request_id: randomUUID(), slot_id: slot.slot_id, customer_name: 'Fixture caller',
-        customer_phone: customerPhone, ...args } };
-    };
+    const bookingArgs = (availability: { available_slots: { slot_id: string }[] }, index = 0, args: object = {}, customerPhone = phone) => ({
+      request_id: randomUUID(), slot_id: availability.available_slots[index]!.slot_id,
+      customer_name: 'Fixture caller', customer_phone: customerPhone, ...args,
+    });
     const book = async (index = 0, customerPhone = phone) => {
       const availability = (await search().expect(200)).body;
-      const { question, args } = proposal(availability, index, {}, customerPhone);
-      const result = (await send('create_appointment', args, affirmative(question)).expect(200)).body;
+      const result = (await send('create_appointment', bookingArgs(availability, index, {}, customerPhone)).expect(200)).body;
       expect(result.status).toBe('confirmed');
       return result;
     };
@@ -174,7 +169,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       send,
       search,
       book,
-      proposal,
+      bookingArgs,
       verify,
       start,
       publish,
@@ -320,8 +315,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const search = (await h.search({ service_ids: quote.body.service_ids,
       location: { ...location, region: 'ON', address: '1 Example St' } }).expect(200)).body;
     expect(search).toMatchObject({ status: 'available', estimate_required: true });
-    const proposal = h.proposal(search, 0, { estimate_id: quote.body.estimate_id });
-    await h.send('create_appointment', proposal.args, affirmative(proposal.question)).expect(200)
+    await h.send('create_appointment', h.bookingArgs(search, 0, { estimate_id: quote.body.estimate_id })).expect(200)
       .expect(({ body }) => expect(body.status).toBe('confirmed'));
   });
 
@@ -331,14 +325,11 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     await h.search().expect(200).expect(({ body }) => expect(body.status).toBe('verification_required'));
     const authorization = await h.verify();
     const availability = (await h.search({ authorization }).expect(200)).body;
-    const unverified = h.proposal(availability);
-    await h.send('create_appointment', unverified.args, affirmative(unverified.question)).expect(200)
+    await h.send('create_appointment', h.bookingArgs(availability)).expect(200)
       .expect(({ body }) => expect(body.status).toBe('verification_required'));
-    const alternate = h.proposal(availability, 0, { authorization }, otherPhone);
-    await h.send('create_appointment', alternate.args, affirmative(alternate.question)).expect(200)
+    await h.send('create_appointment', h.bookingArgs(availability, 0, { authorization }, otherPhone)).expect(200)
       .expect(({ body }) => expect(body.status).toBe('verification_required'));
-    const verified = h.proposal(availability, 0, { authorization });
-    await h.send('create_appointment', verified.args, affirmative(verified.question)).expect(200)
+    await h.send('create_appointment', h.bookingArgs(availability, 0, { authorization })).expect(200)
       .expect(({ body }) => expect(body.status).toBe('confirmed'));
   });
 
@@ -358,70 +349,101 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       .expect(200).expect(({ body }) => expect(body.status).toBe('unsupported_location'));
   });
 
-  it('books with one availability call and one confirmed write, preserving tenant, call and slot isolation', async () => {
+  it('books directly after the caller selects an offered time, preserving tenant, call and slot isolation', async () => {
     const [first, second] = await Promise.all([fixture('painting'), fixture('bicycle')]);
     const availability = (await first.search().expect(200)).body;
-    const proposal = first.proposal(availability);
-    const signed = affirmative(proposal.question);
-    await second.send('create_appointment', proposal.args, signed).expect(200)
+    const args = first.bookingArgs(availability);
+    expect(first.calendar.inserts).toBe(0);
+    expect(await first.db.prisma.appointmentAction.count()).toBe(0);
+    await second.send('create_appointment', args).expect(200)
       .expect(({ body }) => expect(body.status).toBe('stale_slot'));
     await first.send('get_business_information', {}, [], 'foreign-call').expect(200);
-    await first.send('create_appointment', proposal.args, signed, 'foreign-call').expect(200)
+    await first.send('create_appointment', args, undefined, 'foreign-call').expect(200)
       .expect(({ body }) => expect(body.status).toBe('stale_slot'));
-    const [initial, retry] = await Promise.all([
-      first.send('create_appointment', proposal.args, signed).expect(200),
-      first.send('create_appointment', proposal.args, signed, first.id, first.otherApp).expect(200),
-    ]);
+    const initial = await first.send('create_appointment', args, [
+      { role: 'user', content: 'I’d like to book an estimate.' },
+      { role: 'agent', content: 'I have ' + availability.available_slots[0].spoken_time + ' or ' + availability.available_slots[1].spoken_time + '.' },
+      { role: 'user', content: 'The first time works for me.' },
+    ]).expect(200);
     expect(initial.body.status).toBe('confirmed');
-    expect(retry.body).toEqual(initial.body);
+    const retries = await Promise.all([
+      first.send('create_appointment', args).expect(200),
+      first.send('create_appointment', args, undefined, first.id, first.otherApp).expect(200),
+    ]);
+    for (const retry of retries) expect(retry.body).toEqual(initial.body);
     expect(first.calendar.inserts).toBe(1);
-    await first.send('create_appointment', { ...proposal.args, customer_name: 'Changed' }, signed).expect(409);
-    await first.send('create_appointment', { ...proposal.args, request_id: 'different' }, signed).expect(409);
+    const saved = await first.db.prisma.appointment.findUniqueOrThrow({ where: { id: initial.body.appointment_id } });
+    expect(saved.status).toBe('CONFIRMED');
+    expect(saved.startTime).toEqual(new Date(availability.available_slots[0].start));
+    expect(first.calendar.events.get(saved.googleCalendarEventId)).toMatchObject({ start: saved.startTime, end: saved.endTime });
+    await first.send('create_appointment', { ...args, customer_name: 'Changed' }).expect(409);
+    await first.send('create_appointment', { ...args, request_id: 'different' }).expect(409);
     await second.book();
     expect(second.calendar.inserts).toBe(1);
     expect(await first.db.prisma.smsNotification.count()).toBe(0);
   });
 
-  it('fails closed for a correction or interrupted readback, then accepts fresh confirmation before slot expiry', async () => {
+  it('rejects competing offers for the same Calendar time and rejects expired offers', async () => {
     const h = await fixture();
     const availability = (await h.search().expect(200)).body;
-    const proposal = h.proposal(availability);
-    for (const turns of [
-      affirmative(proposal.question, 'Yes, but make it Saturday'),
-      [{ ...affirmative(proposal.question)[0]!, metadata: { interrupted: true } }, affirmative(proposal.question)[1]!],
-    ]) await h.send('create_appointment', proposal.args, turns).expect(200)
-      .expect(({ body }) => expect(body.status).toBe('confirmation_required'));
-    expect(await h.db.prisma.appointmentAction.count()).toBe(0);
-    expect(h.calendar.inserts).toBe(0);
-    const valid = h.proposal(availability, 1);
-    await h.send('create_appointment', valid.args, affirmative(valid.question, 'Sounds good')).expect(200)
+    const otherCall = 'competing-caller';
+    await h.send('get_business_information', {}, undefined, otherCall).expect(200);
+    const competing = (await h.search({}, otherCall).expect(200)).body;
+    expect(competing.available_slots[0].start).toBe(availability.available_slots[0].start);
+    await h.send('create_appointment', h.bookingArgs(availability)).expect(200)
       .expect(({ body }) => expect(body.status).toBe('confirmed'));
+    await h.send('create_appointment', h.bookingArgs(competing), undefined, otherCall, h.otherApp).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('booking_conflict'));
     h.clock.time = new Date(+h.clock.time + 300001);
-    await h.send('create_appointment', proposal.args, affirmative(proposal.question)).expect(200)
+    await h.send('create_appointment', h.bookingArgs(availability, 1)).expect(200)
       .expect(({ body }) => expect(body.status).toBe('stale_slot'));
+    expect(h.calendar.inserts).toBe(1);
   });
 
-  it('reconciles a lost create response using the same request without another Calendar insert', async () => {
+  it('returns a definitive Calendar failure without confirming or leaving a reservation', async () => {
     const h = await fixture();
-    const proposal = h.proposal((await h.search().expect(200)).body);
-    const insert = h.calendar.insert.bind(h.calendar);
-    vi.spyOn(h.calendar, 'insert').mockImplementationOnce(async (...args) => {
-      await insert(...args);
-      throw Error('lost provider response');
-    });
-    const turns = affirmative(proposal.question);
-    await h.send('create_appointment', proposal.args, turns).expect(200)
+    const args = h.bookingArgs((await h.search().expect(200)).body);
+    vi.spyOn(h.calendar, 'insert').mockRejectedValueOnce(new CalendarWriteError(true));
+    await h.send('create_appointment', args).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('provider_unavailable'));
+    expect(h.calendar.events.size).toBe(0);
+    expect(await h.db.prisma.appointment.count()).toBe(0);
+    await h.send('create_appointment', { ...args, request_id: 'retry-after-failure' }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('confirmed'));
+  });
+
+  it.each(['Calendar response', 'database commit'])('recovers a failed %s after Calendar inserts the event', async failure => {
+    const h = await fixture();
+    const args = h.bookingArgs((await h.search().expect(200)).body);
+    if (failure === 'Calendar response') {
+      const insert = h.calendar.insert.bind(h.calendar);
+      vi.spyOn(h.calendar, 'insert').mockImplementationOnce(async (...input) => {
+        await insert(...input);
+        throw Error('lost provider response');
+      });
+    } else {
+      vi.spyOn(h.store, 'confirm').mockRejectedValueOnce(Error('database commit failed'));
+    }
+    await h.send('create_appointment', args).expect(200)
       .expect(({ body }) => expect(body.status).toBe('operation_pending'));
+    expect(h.calendar.events.size).toBe(1);
+    expect(await h.db.prisma.appointment.count()).toBe(0);
+    const journal = await h.db.prisma.appointmentAction.findFirstOrThrow({ where: { businessId: h.id } });
+    expect(journal).toMatchObject({ evidence: null, state: 'UNCERTAIN' });
+    if (failure === 'database commit') {
+      await h.db.prisma.appointmentAction.update({ where: { id: journal.id }, data: { state: 'REVIEW' } });
+    }
     h.clock.time = new Date(+h.clock.time + 300001);
-    await h.send('create_appointment', proposal.args, turns, h.id, h.otherApp).expect(200)
+    await h.send('create_appointment', args, undefined, h.id, h.otherApp).expect(200)
       .expect(({ body }) => expect(body.status).toBe('confirmed'));
     expect(h.calendar.inserts).toBe(1);
     expect(await h.db.prisma.appointment.count()).toBe(1);
   });
 
-  it('uses the original location for a move and reconciles a lost cancellation on the same event', async () => {
+  it.each([false, true])('moves and cancels the original event with no readback (lost responses: %s)', async loseResponse => {
     const h = await fixture('painting', { private: true, area: true });
     const booked = await h.book();
+    const saved = await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: booked.appointment_id } });
     const authorization = await h.verify();
     const firstPage = (await h.send('access_appointments', { authorization }).expect(200)).body;
     const appointment = firstPage.appointments[0];
@@ -429,48 +451,78 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const available = (await h.send('check_availability', { appointment_ref, date: '2026-10-19' }).expect(200)).body;
     expect(available.status).toBe('available');
     const slot = available.available_slots[0];
-    const subject = appointment.appointment_type + ' for ' + appointment.services.join(' and ');
-    const detail = subject + ' on ' + appointment.spoken_time + ' at ' + appointment.location_label;
     const move = { request_id: 'move-1', appointment_ref, slot_id: slot.slot_id };
     const doMove = h.calendar.move.bind(h.calendar);
-    const moved = vi.spyOn(h.calendar, 'move').mockImplementationOnce(async (...args) => {
-      await doMove(...args);
-      throw Error('lost move response');
-    });
-    const moveTurns = affirmative('Should I move ' + detail + ' to ' + slot.spoken_time + '?');
-    await h.send('reschedule_appointment', move, moveTurns).expect(200)
-      .expect(({ body }) => expect(body.status).toBe('operation_pending'));
-    await h.send('reschedule_appointment', move, moveTurns, h.id, h.otherApp).expect(200)
+    const moved = vi.spyOn(h.calendar, 'move');
+    if (loseResponse) {
+      moved.mockImplementationOnce(async (...args) => {
+        await doMove(...args);
+        throw Error('lost move response');
+      });
+      await h.send('reschedule_appointment', move).expect(200)
+        .expect(({ body }) => expect(body.status).toBe('operation_pending'));
+      expect(await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: saved.id } })).toMatchObject({ revision: 1, startTime: saved.startTime });
+    }
+    await h.send('reschedule_appointment', move, undefined, h.id, h.otherApp).expect(200)
       .expect(({ body }) => expect(body).toMatchObject({ status: 'rescheduled', appointment_id: booked.appointment_id, revision: 2 }));
     expect(moved).toHaveBeenCalledTimes(1);
+    const newStart = new Date(slot.start);
+    expect(h.calendar.events.get(saved.googleCalendarEventId)).toMatchObject({ start: newStart, location: saved.serviceAddress });
+    expect(await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: saved.id } })).toMatchObject({ revision: 2, startTime: newStart });
     const current = (await h.send('access_appointments', { authorization }).expect(200)).body.appointments[0];
     const cancel = { request_id: 'cancel-1', appointment_ref: { ...appointment_ref, revision: current.revision } };
     const doCancel = h.calendar.cancel.bind(h.calendar);
-    vi.spyOn(h.calendar, 'cancel').mockImplementationOnce(async (...args) => {
-      await doCancel(...args);
-      throw Error('lost cancellation response');
-    });
-    const turns = affirmative('Should I cancel ' + subject + ' on ' + current.spoken_time + ' at ' + current.location_label + '?');
-    await h.send('cancel_appointment', cancel, turns).expect(200)
-      .expect(({ body }) => expect(body.status).toBe('operation_pending'));
-    await h.send('cancel_appointment', cancel, turns, h.id, h.otherApp).expect(200)
+    const cancelled = vi.spyOn(h.calendar, 'cancel');
+    if (loseResponse) {
+      cancelled.mockImplementationOnce(async (...args) => {
+        await doCancel(...args);
+        throw Error('lost cancellation response');
+      });
+      await h.send('cancel_appointment', cancel).expect(200)
+        .expect(({ body }) => expect(body.status).toBe('operation_pending'));
+      expect(await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: saved.id } })).toMatchObject({ revision: 2, status: 'CONFIRMED' });
+    }
+    await h.send('cancel_appointment', cancel, undefined, h.id, h.otherApp).expect(200)
       .expect(({ body }) => expect(body).toMatchObject({ status: 'cancelled', appointment_id: booked.appointment_id, revision: 3 }));
+    await h.send('cancel_appointment', cancel).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'cancelled', appointment_id: booked.appointment_id, revision: 3 }));
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(h.calendar.events.has(saved.googleCalendarEventId)).toBe(false);
     expect(h.calendar.inserts).toBe(1);
-    expect(await h.db.prisma.appointment.count()).toBe(1);
+    expect(await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: saved.id } })).toMatchObject({ revision: 3, status: 'CANCELLED' });
   });
 
-  it('saves a consented manual quote lead once and requires verification for alternate numbers', async () => {
+  it('rejects changes using a grant for another customer or call', async () => {
+    const h = await fixture('bicycle', { private: true });
+    const own = await h.book();
+    const other = await h.book(0, otherPhone);
+    const authorization = await h.verify();
+    const otherRef = { appointment_id: other.appointment_id, revision: other.revision, authorization };
+    await h.send('cancel_appointment', { request_id: 'wrong-customer', appointment_ref: otherRef }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('verification_required'));
+    await h.send('reschedule_appointment', { request_id: 'wrong-customer', appointment_ref: otherRef, slot_id: randomUUID() }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('verification_required'));
+    const ownRef = { appointment_id: own.appointment_id, revision: own.revision, authorization };
+    await h.send('get_business_information', {}, undefined, 'wrong-call').expect(200);
+    await h.send('cancel_appointment', { request_id: 'wrong-call', appointment_ref: ownRef }, undefined, 'wrong-call').expect(200)
+      .expect(({ body }) => expect(body.status).toBe('verification_required'));
+    expect(h.calendar.events.size).toBe(2);
+    expect(await h.db.prisma.appointment.count({ where: { businessId: h.id, revision: 1, status: 'CONFIRMED' } })).toBe(2);
+  });
+
+  it('saves a manual quote lead directly and requires verification for alternate numbers', async () => {
     const h = await fixture();
     const args = { request_id: 'lead-1', customer_phone: phone, problem_description: 'a manual quote' };
-    const turns = affirmative('Should I save a callback request about a manual quote on ' + phone + '?');
-    await h.send('create_lead', { ...args, customer_phone: otherPhone }, turns).expect(200)
+    await h.send('create_lead', { ...args, customer_phone: otherPhone }).expect(200)
       .expect(({ body }) => expect(body.status).toBe('verification_required'));
-    const first = await h.send('create_lead', args, turns).expect(200);
-    const retry = await h.send('create_lead', args, turns, h.id, h.otherApp).expect(200);
+    const first = await h.send('create_lead', args).expect(200);
+    const retry = await h.send('create_lead', args, undefined, h.id, h.otherApp).expect(200);
     expect(first.body.status).toBe('lead_recorded');
     expect(retry.body).toEqual(first.body);
-    await h.send('create_lead', { ...args, problem_description: 'changed' }, turns).expect(409);
+    await h.send('create_lead', { ...args, problem_description: 'changed' }).expect(409);
+    await h.send('create_lead', { ...args, request_id: 'duplicate' }).expect(409);
     expect(await h.db.prisma.lead.count()).toBe(1);
+    expect(await h.db.prisma.lead.findUniqueOrThrow({ where: { id: first.body.lead_id } })).toMatchObject({ businessId: h.id, callerNumber: phone });
     expect(await h.db.prisma.staffFollowUp.count()).toBe(0);
     expect(await h.db.prisma.smsNotification.count()).toBe(0);
   });

@@ -1,7 +1,5 @@
 import type { PrismaClient } from '../../generated/prisma/client.js';
 import type { Business, CallContext, Store } from '../../types/domain.js';
-import { confirmationEvidence } from '../appointments/confirmation.js';
-import { digest } from '../appointments/verification.js';
 import { directRequestId, requestConflict } from '../appointments/appointment.workflow.js';
 import type { LeadInput, Outcome } from '../appointments/workflow.schema.js';
 import { requireOfferedServices } from '../services/service.service.js';
@@ -36,14 +34,10 @@ export async function createLead(
   const publication = business.publication!;
   if (!publication.leadCapture) return { status: 'policy_restriction', reason: 'capability_unavailable' };
   const services = input.service_ids?.length ? await requireOfferedServices(store, business, [...input.service_ids].sort()) : [];
-  const description = input.problem_description.replace(/[?!.]+$/u, '');
-  const details = [description, services.length ? services.map(service => service.name).join(' and ') : undefined,
-    input.service_location, input.customer_name].filter(Boolean).join(', ');
-  const question = 'Should I save a callback request about ' + details + ' on ' + phone + '?';
-  const confirmed = confirmationEvidence(context, question);
-  if (!confirmed) return { status: 'confirmation_required', question };
-  const evidence = digest(confirmed);
-  if (await db.appointmentAction.findFirst({ where: { ...binding, kind: 'CREATE_LEAD', evidence } })) throw requestConflict();
+  if (await db.appointmentAction.findFirst({
+    where: { ...binding, kind: 'CREATE_LEAD', fingerprint: payloadFingerprint, state: 'COMPLETED' },
+    select: { id: true },
+  })) throw requestConflict();
   return db.$transaction(async tx => {
     assertHeld();
     const lead = await recordConfirmedLead(tx, {
@@ -56,7 +50,7 @@ export async function createLead(
     await tx.appointmentAction.create({ data: {
       ...binding, requestId, kind: 'CREATE_LEAD', state: 'COMPLETED', fingerprint: payloadFingerprint, payload: {},
       versionId: publication.versionId, publicationRevision: publication.revision, grantId: grant?.id,
-      outcome: result, evidence, expiresAt: now,
+      outcome: result, expiresAt: now,
     } });
     return result;
   });
