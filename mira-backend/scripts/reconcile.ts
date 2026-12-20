@@ -14,15 +14,14 @@ const calendar=new GoogleCalendar(new DatabaseCalendarCredentials(env,db.prisma)
 const lock=new PostgresBookingLock(db.lockPool,env.BOOKING_LOCK_WAIT_MS);
 const service=new AppointmentService(store,calendar,lock,()=>new Date());
 try {
-  const actions=await db.prisma.appointmentAction.findMany({where:{businessId,state:{in:['EXECUTING','UNCERTAIN','REVIEW']}},include:{call:true}});
+  const actions=await db.prisma.appointmentAction.findMany({where:{businessId,kind:{in:['CREATE_APPOINTMENT','RESCHEDULE_APPOINTMENT','CANCEL_APPOINTMENT']},state:{in:['EXECUTING','UNCERTAIN','REVIEW']}},include:{call:true}});
   for (const action of actions) {
     try {
       const result=await lock.withBusinessLock(businessId,async(_held,calendarLock)=>{
         const b=await store.business(businessId);
         if (!b?.calendarId) return {status:'provider_unavailable'};
         return calendarLock(b.calendarId,held=>new AppointmentWorkflow(db.prisma,store,calendar,service,b,
-          {callId:action.call.retellCallId,agentId:b.retellAgentId??''},action.callLogId,()=>new Date(),held,env.AREA_TOKEN_SECRET,
-          env.SMS_ENABLED ? env.TWILIO_PHONE_NUMBER : undefined).status(action.id,true));
+          {callId:action.call.retellCallId,agentId:b.retellAgentId??''},action.callLogId,()=>new Date(),held,env.AREA_TOKEN_SECRET).status(action.id,true));
       });
       console.log(JSON.stringify({operation:action.id,status:result.status}));
       if (!['confirmed','rescheduled','cancelled'].includes(result.status)) process.exitCode=1;

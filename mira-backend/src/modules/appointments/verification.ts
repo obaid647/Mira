@@ -3,15 +3,9 @@ import type { PrismaClient } from '../../generated/prisma/client.js';
 import type { CallContext } from '../../types/domain.js';
 import type { Outcome } from './workflow.schema.js';
 
-type Turns = NonNullable<CallContext['turns']>;
+import { confirmationEvidence } from './confirmation.js';
+
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const canonicalSpeech = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[.,?!]/g, '').replace(/\s+/g, ' ').trim();
-export function confirmed(turns: Turns | undefined, question: string, count: number, prefix: string) {
-  if (!turns || turns.length !== count + 2 || digest(turns.slice(0, count)) !== prefix) return false;
-  const prompt = turns[count]!, answer = turns[count + 1]!;
-  return prompt.role === 'agent' && canonicalSpeech(prompt.content) === canonicalSpeech(question)
-    && answer.role === 'user' && !/[?\u2026]/.test(answer.content) && /^(yes|yes please|yes i confirm|i confirm|please confirm)$/.test(canonicalSpeech(answer.content));
-}
 
 export const appointmentVerificationPath = '/appointment-verification';
 const linkLifetimeMs = 5 * 60_000;
@@ -21,7 +15,7 @@ const pendingPrefix = 'pending:';
 type LinkConfiguration = {
   secret: string;
   origin: string;
-  send(businessId: string, recipient: string, consentAt: Date, body: string): Promise<boolean>;
+  send(businessId: string, retellCallId: string, recipient: string, consentAt: Date, body: string, submissionId: string): Promise<boolean>;
   reportFailure(): void;
 };
 
@@ -32,11 +26,11 @@ export class AppointmentVerification {
 
   async start(businessId: string, callLogId: string, phone: string, context: CallContext): Promise<Outcome> {
     if (!this.configuration) return { status: 'staff_review_required' };
-    const turns = context.turns;
     const question = 'May I send a verification text to the number ending in ' + phone.slice(-4) + '?';
-    if (!turns || turns.length < 2 || !confirmed(turns, question, turns.length - 2, digest(turns.slice(0, -2)))) return { status: 'missing_information', reason: question };
+    const evidence = confirmationEvidence(context, question, true);
+    if (!evidence) return { status: 'confirmation_required', question };
     const now = this.now(), phoneDigest = this.mac(['phone', businessId, phone]);
-    const consentDigest = this.mac(['link-consent', businessId, callLogId, phoneDigest, digest(turns)]);
+    const consentDigest = this.mac(['link-consent', businessId, callLogId, phoneDigest, digest(evidence)]);
     const prior = await this.db.appointmentVerification.findFirst({
       where: { businessId, callLogId, phoneDigest, consentDigest }, select: { id: true },
     });
@@ -70,15 +64,15 @@ export class AppointmentVerification {
     if (customer) {
       const url = new URL(appointmentVerificationPath, this.configuration.origin);
       url.hash = id + '.' + token;
-      void this.deliver(id, businessId, callLogId, customer.phoneNumber, url.href, linkDigest, now);
+      void this.deliver(id, businessId, callLogId, context.callId, customer.phoneNumber, url.href, linkDigest, now);
     }
     return neutral;
   }
 
-  private async deliver(id: string, businessId: string, callLogId: string, phone: string, link: string, linkDigest: string, consentAt: Date) {
+  private async deliver(id: string, businessId: string, callLogId: string, retellCallId: string, phone: string, link: string, linkDigest: string, consentAt: Date) {
     try {
-      const accepted = await this.configuration!.send(businessId, phone, consentAt,
-        `Confirm appointment verification for your current call. Link expires in 5 minutes. ${link}`);
+      const accepted = await this.configuration!.send(businessId, retellCallId, phone, consentAt,
+        `Confirm appointment verification for your current call. Link expires in 5 minutes. ${link}`, id);
       if (!accepted) return;
       await this.db.appointmentVerification.updateMany({
         where: { id, businessId, callLogId, codeDigest: pendingPrefix + linkDigest, expiresAt: { gt: this.now() } },

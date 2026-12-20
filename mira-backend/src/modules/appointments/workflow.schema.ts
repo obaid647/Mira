@@ -1,121 +1,116 @@
 import { z } from 'zod';
-import { serviceIds } from '../services/service.schema.js';
-import { area } from '../pricing/pricing.schema.js';
-import { routineIntents } from '../calls/reception-policy.js';
+import { exactlyOneSelection, serviceIds, serviceSelectionConstraint, serviceSelectionFields } from '../services/service.schema.js';
+import { serviceLocation } from '../service-area/service-area.schema.js';
 import { phoneSchema } from '../../utils/phone.js';
 
 const id = z.uuid();
 const text = (max: number) => z.string().trim().min(1).max(max);
+const requestId = text(128);
+const revision = z.number().int().positive();
+const appointmentRef = z.strictObject({ appointment_id: id, revision, authorization: id });
+const newBookingOnly = ['service_ids', 'service_query', 'appointment_type_id', 'location', 'authorization'] as const;
+const dates = {
+  date: z.iso.date().optional(),
+  date_from: z.iso.date().optional(),
+  date_to: z.iso.date().optional(),
+  period: z.enum(['morning', 'afternoon', 'evening', 'any']).default('any'),
+};
 export const actionKinds = ['CREATE_APPOINTMENT', 'RESCHEDULE_APPOINTMENT', 'CANCEL_APPOINTMENT'] as const;
 export type ActionKind = typeof actionKinds[number];
-export const staffActionKinds = ['CREATE_LEAD', 'REQUEST_STAFF_FOLLOWUP'] as const;
-export const staffReasons = ['final_quote', 'estimate_review', 'unsupported_pricing', 'complex_request',
-  'missing_information', 'appointment_assistance', 'manual_appointment_verification', 'complaint', 'warranty', 'human_requested'] as const;
+
 export const appointmentTools = {
   check_availability: z.strictObject({
-    service_ids: serviceIds,
+    ...dates, ...serviceSelectionFields,
+    appointment_ref: appointmentRef.optional(),
     appointment_type_id: text(80).optional(),
-    date: z.iso.date().optional(),
-    date_from: z.iso.date().optional(),
-    date_to: z.iso.date().optional(),
-    period: z.enum(['morning', 'afternoon', 'evening', 'any']).default('any'),
-    service_address: text(500).optional(),
-    service_area: area.optional(),
+    location: serviceLocation.partial({ country: true }).extend({ address: text(500).optional() }).optional(),
     authorization: id.optional(),
-    appointment_id: id.optional(),
-  }),
+  }).refine(args => args.appointment_ref
+    ? newBookingOnly.every(field => args[field] === undefined)
+    : exactlyOneSelection(args), 'Provide a service selection for booking or an authorized appointment reference for a move.')
+    .refine(args => args.date ? !args.date_from && !args.date_to : Boolean(args.date_from) === Boolean(args.date_to),
+      'Provide a single date or both dates of a range.').meta({
+        oneOf: [
+          { ...serviceSelectionConstraint, not: { required: ['appointment_ref'] } },
+          { required: ['appointment_ref'], not: { anyOf: newBookingOnly.map(field => ({ required: [field] })) } },
+        ],
+        dependentRequired: { date_from: ['date_to'], date_to: ['date_from'] },
+        not: { anyOf: [{ required: ['date', 'date_from'] }, { required: ['date', 'date_to'] }] },
+      }),
   access_appointments: z.strictObject({
-    phone: phoneSchema.optional(),
-    challenge_id: id.optional(),
-    include_appointments: z.boolean().optional(),
-    authorization: id.optional(),
-    after: id.optional(),
-  }).refine(args => {
-    if (args.phone !== undefined) return args.challenge_id === undefined && args.include_appointments === undefined
-      && args.authorization === undefined && args.after === undefined;
-    if (args.challenge_id !== undefined) return args.include_appointments !== undefined && args.authorization === undefined
-      && args.after === undefined;
-    return args.authorization !== undefined && args.include_appointments === undefined;
-  }, 'Provide a phone number, a challenge with include_appointments, or a grant with an optional cursor.'),
-  prepare_action: z.strictObject({
-    action: z.enum([...actionKinds, ...staffActionKinds, 'WITHDRAW']),
-    request_id: text(128),
-    slot_id: id.optional(),
-    appointment_id: id.optional(),
-    authorization: id.optional(),
-    action_token: id.optional(),
-    customer_name: text(120).optional(),
-    customer_phone: phoneSchema.optional(),
-    problem_description: text(2000).optional(),
-    estimate_id: id.optional(),
-    lead_id: id.optional(),
-    service_ids: serviceIds.optional(),
-    service_location: text(500).optional(),
-    reason: z.enum(staffReasons).optional(),
-    urgency: z.enum(['unknown', 'routine', 'urgent']).optional(),
-    routine_intents: z.array(z.enum(routineIntents)).min(1).max(routineIntents.length).optional(),
+    phone: phoneSchema.optional(), challenge_id: id.optional(), authorization: id.optional(), after: id.optional(),
+  }).refine(args => [args.phone, args.challenge_id, args.authorization].filter(Boolean).length === 1
+    && (!args.after || !!args.authorization), 'Provide a phone number, a challenge ID, or a grant with an optional cursor.').meta({
+      oneOf: [{ required: ['phone'] }, { required: ['challenge_id'] }, { required: ['authorization'] }],
+      dependentRequired: { after: ['authorization'] },
+    }),
+  create_appointment: z.strictObject({
+    request_id: requestId, slot_id: id, customer_name: text(120), customer_phone: phoneSchema,
+    estimate_id: id.optional(), authorization: id.optional(),
   }),
-  commit_action: z.strictObject({ action_token: id }),
-  get_action_status: z.strictObject({ action_token: id }),
-};
+  reschedule_appointment: z.strictObject({ request_id: requestId, appointment_ref: appointmentRef, slot_id: id }),
+  cancel_appointment: z.strictObject({ request_id: requestId, appointment_ref: appointmentRef }),
+  create_lead: z.strictObject({
+    request_id: requestId, customer_phone: phoneSchema, problem_description: text(1000),
+    customer_name: text(120).optional(), service_location: text(500).optional(), service_ids: serviceIds.optional(),
+    authorization: id.optional(),
+  }),
+} as const;
 export type SearchInput = z.output<typeof appointmentTools.check_availability>;
-export type PrepareInput = z.output<typeof appointmentTools.prepare_action>;
+export type LeadInput = z.output<typeof appointmentTools.create_lead>;
+export type WriteInput =
+  | (z.output<typeof appointmentTools.create_appointment> & { kind: 'CREATE_APPOINTMENT' })
+  | (z.output<typeof appointmentTools.reschedule_appointment> & { kind: 'RESCHEDULE_APPOINTMENT' })
+  | (z.output<typeof appointmentTools.cancel_appointment> & { kind: 'CANCEL_APPOINTMENT' });
 export const frozenPayload = z.object({
   typeId: text(80),
   typeName: text(200),
   services: z.array(z.strictObject({ id: text(128), name: text(200) })).min(1),
-  customer_name: text(120).optional(),
-  customer_phone: phoneSchema.optional(),
-  problem_description: text(2000).optional(),
-  smsQuestions: z.array(z.strictObject({ purpose: z.enum(['appointment_updates', 'reminders']), question: z.string() })).default([]),
-  smsGranted: z.array(z.enum(['appointment_updates', 'reminders'])).default([]),
-  estimate_id: id.optional(),
-  calendarLocation: z.string().max(1024).optional(),
   calendarId: text(1024),
   googleSubject: z.string().nullable(),
 });
-export const slotScope = z.strictObject({ typeId: text(80), serviceIds, address: text(500).optional(), area: area.optional() });
+export const slotScope = z.strictObject({
+  typeId: text(80), serviceIds, address: text(500).optional(),
+  location: z.strictObject({ country: z.string(), region: z.string(), city: z.string(), postal_code: z.string() }).optional(),
+});
 const dateTime = z.iso.datetime({ offset: true });
+const serviceChoice = z.object({ service_id: z.string(), name: z.string() });
 export const outcome = z.discriminatedUnion('status', [
   z.strictObject({
     status: z.enum(['verification_required', 'invalid_verification', 'stale_slot', 'policy_restriction', 'staff_review_required',
-      'provider_unavailable', 'operation_pending', 'uncertain_outcome', 'booking_conflict', 'withdrawn', 'action_expired', 'stale_action', 'missing_information']),
-    reason: z.string().optional()
+      'provider_unavailable', 'operation_pending', 'booking_conflict', 'stale_action', 'missing_information', 'unsupported_location', 'coverage_conflict']),
+    reason: z.string().optional(),
+  }),
+  z.strictObject({ status: z.literal('missing_location'), missing_fields: z.array(z.string()).min(1) }),
+  z.strictObject({ status: z.literal('confirmation_required'), question: z.string() }),
+  z.strictObject({
+    status: z.literal('clarify_service'), matches: z.array(serviceChoice),
+    candidates: z.array(serviceChoice.extend({ offered: z.boolean() })),
+    unresolved: z.array(z.object({ query: z.string(), reason: z.string() })),
   }),
   z.strictObject({ status: z.literal('choose_type'), appointment_types: z.array(z.object({ id: text(80), name: text(200) })) }),
   z.strictObject({
     status: z.enum(['available', 'no_availability']),
     timezone: z.string(),
-    available_slots: z.array(z.strictObject({ start: dateTime, end: dateTime, slot_id: id })).max(3)
+    services: z.array(serviceChoice),
+    appointment_type: z.string(),
+    location_label: z.string().optional(),
+    estimate_required: z.boolean(),
+    fee_policy: z.string().optional(),
+    available_slots: z.array(z.strictObject({ start: dateTime, end: dateTime, slot_id: id, spoken_time: z.string() })).max(3),
   }),
-  z.strictObject({ status: z.literal('confirmation_required'), action_token: id, question: z.string(), expires_at: dateTime,
-    sms_questions: z.array(z.object({ purpose: z.enum(['appointment_updates', 'reminders']), question: z.string() })).optional() }),
-  z.strictObject({ status: z.enum(['confirmed', 'rescheduled', 'cancelled']), appointment_id: id, revision: z.number().int().positive() }),
+  z.strictObject({ status: z.enum(['confirmed', 'rescheduled', 'cancelled']), appointment_id: id, revision }),
   z.strictObject({ status: z.literal('verification_started'), challenge_id: id }),
   z.strictObject({ status: z.literal('verified'), authorization: id, expires_at: dateTime }),
   z.strictObject({ status: z.literal('lead_recorded'), lead_id: id }),
-  z.strictObject({ status: z.literal('followup_recorded'), followup_id: id,
-    followup_status: z.enum(['pending', 'acknowledged', 'in_progress', 'completed', 'cancelled']),
-    callback_available: z.boolean(), callback_within_minutes: z.number().optional(),
-    notification_status: z.enum(['queued', 'queue_only', 'tracked']),
-    notification_outcomes: z.array(z.object({ id, state: z.enum([
-      'SCHEDULED', 'PENDING', 'CLAIMED', 'ACCEPTED', 'DELIVERED', 'FAILED', 'UNDELIVERED', 'SUPPRESSED', 'INVALIDATED', 'UNKNOWN',
-    ]) })) }),
   z.strictObject({
-    status: z.literal('appointments'),
-    authorization: id,
-    expires_at: dateTime,
+    status: z.literal('appointments'), authorization: id, expires_at: dateTime,
     appointments: z.array(z.strictObject({
-      appointment_id: id,
-      start: dateTime,
-      end: dateTime,
-      appointment_type: z.string().nullable(),
-      services: z.array(z.string()),
-      service_ids: serviceIds,
-      status: z.enum(['confirmed', 'pending'])
+      appointment_id: id, revision, start: dateTime, end: dateTime, spoken_time: z.string(),
+      appointment_type: z.string().nullable(), services: z.array(z.string()), service_ids: serviceIds,
+      location_label: z.string().optional(), fee_policy: z.string().optional(), status: z.enum(['confirmed', 'pending']),
     })),
-    next_cursor: id.nullable()
+    next_cursor: id.nullable(),
   }),
 ]);
 export type Outcome = z.output<typeof outcome>;
-

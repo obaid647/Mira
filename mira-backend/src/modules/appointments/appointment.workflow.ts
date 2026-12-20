@@ -2,19 +2,20 @@ import { DateTime } from 'luxon';
 import type { z } from 'zod';
 import type { AppointmentAction, Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import type { Business, CallContext, PublishedAppointmentType, Store } from '../../types/domain.js';
-import { AppError, calendarUnavailable, invalid } from '../../utils/errors.js';
+import { AppError, calendarUnavailable } from '../../utils/errors.js';
 import type { Calendar, CalendarEvent } from '../../integrations/google-calendar/calendar.types.js';
 import { requireOfferedServices } from '../services/service.service.js';
 import { requirePublication } from '../configuration/configuration.policy.js';
 import { pricingAreaFingerprint } from '../pricing/pricing.service.js';
-import { normalizeLocation } from '../service-area/coverage.js';
-import { verifiedAreaExpiry } from '../service-area/service-area.service.js';
+import { checkCoverage, normalizeLocation } from '../service-area/coverage.js';
+import { resolveScope } from '../services/service-scope.js';
+import { serviceIds } from '../services/service.schema.js';
+import { fingerprint } from '../../utils/identity.js';
 import { findSlots, occupied, reserved, overlaps, validateSlot } from './availability.service.js';
 import { bookingLocationMatches, AppointmentService } from './appointment.service.js';
 import { digest } from './verification.js';
-import { checkPreparedTranscript, evaluatePreparedConfirmation, preparedTranscriptDigest, type ReportConfirmationFailure } from './prepared-confirmation.js';
-import { customerSmsAllowed, queueAppointmentSms, queuedSms, reminderPurpose, updatePurpose, type ConsentQuestion } from '../notifications/appointment-notifications.js';
-import { frozenPayload, outcome, slotScope, type ActionKind, type Outcome, type PrepareInput, type SearchInput } from './workflow.schema.js';
+import { confirmationEvidence } from './confirmation.js';
+import { frozenPayload, outcome, slotScope, type ActionKind, type Outcome, type SearchInput, type WriteInput } from './workflow.schema.js';
 
 const json = (v: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(v));
 type Scope = z.output<typeof slotScope>;
@@ -23,7 +24,7 @@ const activeStates = ['EXECUTING', 'UNCERTAIN', 'REVIEW'] as const;
 class Denied extends Error {
   constructor(readonly result: Outcome) { super(result.status); }
 }
-function deny(status: 'missing_information' | 'policy_restriction' | 'verification_required' | 'stale_slot' | 'stale_action' | 'staff_review_required' | 'operation_pending', reason?: string): never {
+function deny(status: 'missing_information' | 'policy_restriction' | 'verification_required' | 'stale_slot' | 'stale_action' | 'staff_review_required' | 'operation_pending' | 'unsupported_location' | 'coverage_conflict', reason?: string): never {
   throw new Denied({ status, reason });
 }
 export async function appointmentResult(fn: () => Promise<Outcome>): Promise<Outcome> {
@@ -36,18 +37,19 @@ export async function appointmentResult(fn: () => Promise<Outcome>): Promise<Out
   }
 }
 function originalServices(appointment: Pick<Target, 'items' | 'service'>) {
-  return appointment.items.length ? appointment.items.map(item => ({ id: item.serviceId, name: item.name }))
+  return appointment.items.length ? appointment.items.map(item => ({ id: item.serviceId, name: item.name })).sort((a, b) => a.id.localeCompare(b.id))
     : [{ id: appointment.service.id, name: appointment.service.name }];
 }
 const grantScope = (kind: ActionKind) => ({ CREATE_APPOINTMENT: 'create', RESCHEDULE_APPOINTMENT: 'reschedule', CANCEL_APPOINTMENT: 'cancel' })[kind];
+export const directRequestId = (kind: string, requestId: string) => 'direct:' + digest([kind, requestId]);
+export const requestConflict = () => new AppError('IDEMPOTENCY_CONFLICT', 'Use the original request ID and confirmed details for a retry.', 409);
 const sameIds = (a: string[], b: string[]) => digest([...a].sort()) === digest([...b].sort());
 
 // One session is used only inside the tenant lock, with the selected calendar locked for mutations.
 export class AppointmentWorkflow {
   constructor(private db: PrismaClient, private store: Store, private calendar: Calendar, private bookings: AppointmentService,
     private business: Business, private context: CallContext, private callLogId: string, private now: () => Date,
-    private assertHeld: () => void, private areaSecret?: string, private smsSender?: string,
-    private reportConfirmationFailure?: ReportConfirmationFailure) { }
+    private assertHeld: () => void, private areaSecret?: string) { }
   private binding() {
     const p = requirePublication(this.business);
     return { businessId: this.business.id, callLogId: this.callLogId, versionId: p.versionId, publicationRevision: p.revision };
@@ -86,9 +88,14 @@ export class AppointmentWorkflow {
         const services = originalServices(appointment);
         return {
           appointment_id: appointment.id,
+          revision: appointment.revision,
+          spoken_time: this.spokenTime(appointment.startTime),
+          location_label: appointment.serviceAddress ?? undefined,
+          fee_policy: this.business.publication?.appointmentTypes.find(type => type.appointment_type_id === appointment.typeId)?.fee_policy ?? undefined,
           start: this.local(appointment.startTime),
           end: this.local(appointment.endTime),
-          appointment_type: appointment.typeName,
+          appointment_type: this.business.publication?.appointmentTypes.find(type => type.appointment_type_id === appointment.typeId)?.name
+            ?? appointment.typeName,
           services: services.map(service => service.name),
           service_ids: services.map(service => service.id),
           status: appointment.actions.length ? 'pending' as const : 'confirmed' as const,
@@ -98,6 +105,9 @@ export class AppointmentWorkflow {
     };
   }
   private local(time: Date) { return DateTime.fromJSDate(time, { zone: this.business.timezone }).toISO()!; }
+  private spokenTime(time: Date) {
+    return DateTime.fromJSDate(time, { zone: this.business.timezone }).setLocale('en').toFormat('cccc, LLLL d, yyyy, h:mm a ZZZZ');
+  }
   private async target(id: string | undefined, customerId: string) {
     if (!id) deny('missing_information', 'appointment_id');
     const row = await this.db.appointment.findFirst({ where: { id, businessId: this.business.id, customerId }, include: { items: true, service: true, attempt: true } });
@@ -138,54 +148,55 @@ export class AppointmentWorkflow {
     };
     return { t, services, scheduling, selected };
   }
-  private areaExpiry(scope: Scope) {
-    if (!this.business.publication?.serviceAreaCheck) return Infinity;
-    const evidence = scope.area;
-    if (!this.areaSecret || !evidence?.area_token) deny('missing_information', 'verified_service_area');
-    const expires = verifiedAreaExpiry(evidence.area_token, this.areaSecret, {
-      ...this.binding(),
-      callId: this.context.callId,
-      revision: this.binding().publicationRevision,
-      serviceIds: scope.serviceIds,
-      location: evidence.location
-    }, this.now());
-    if (!expires) deny('stale_slot', 'service_area');
-    return expires;
+  private checkLocation(services: Parameters<typeof checkCoverage>[1], location: Scope['location']) {
+    if (!this.business.publication?.serviceAreaCheck) return;
+    const coverage = checkCoverage(this.business, services, location);
+    if (coverage.status === 'missing_location') throw new Denied({ status: coverage.status, missing_fields: coverage.missing_fields });
+    if (coverage.status === 'conflict') deny('coverage_conflict');
+    if (coverage.status === 'unsupported') deny('unsupported_location');
+    if (coverage.status === 'unavailable') deny('staff_review_required', 'coverage_unavailable');
   }
-  private async assertOriginalScope(appointment: Target, scope: Scope) {
-    if (!sameIds(scope.serviceIds, originalServices(appointment).map(service => service.id)) || scope.typeId !== appointment.typeId)
-      deny('policy_restriction', 'original_service_scope');
-    if (scope.address !== (appointment.serviceAddress ?? undefined)) deny('policy_restriction', 'time_changes_only');
-    if (!this.business.publication?.serviceAreaCheck || !scope.area?.area_token) return;
+
+  private async originalLocation(appointment: Target) {
     const original = await this.db.appointmentAction.findFirst({
       where: { id: appointment.bookingRequestId, businessId: this.business.id, kind: 'CREATE_APPOINTMENT' },
-      select: { slotId: true },
+      select: { slot: { select: { scope: true } } },
     });
-    const slot = original?.slotId ? await this.db.appointmentSlot.findFirst({
-      where: { id: original.slotId, businessId: this.business.id }, select: { scope: true },
-    }) : null;
-    const stored = slotScope.safeParse(slot?.scope);
-    const location = stored.data?.area?.location;
-    if (!location) deny('staff_review_required', 'original_service_location_unavailable');
-    const originalLocation = normalizeLocation(location);
-    const confirmedLocation = normalizeLocation(scope.area.location);
-    if (Object.keys(originalLocation).some(key => {
-      const field = key as keyof typeof originalLocation;
-      return originalLocation[field] && originalLocation[field] !== confirmedLocation[field];
-    })) deny('policy_restriction', 'original_service_location');
+    const stored = slotScope.safeParse(original?.slot?.scope);
+    if (!stored.data?.location && this.business.publication?.serviceAreaCheck) {
+      deny('staff_review_required', 'original_service_location_unavailable');
+    }
+    return stored.data?.location;
   }
+
   async search(input: SearchInput): Promise<Outcome> {
     if (!this.business.calendarId) throw calendarUnavailable();
-    const grant = input.authorization ? await this.grant(input.authorization, undefined, input.appointment_id ? 'reschedule' : 'create') : null;
+    const ref = input.appointment_ref;
+    const token = ref?.authorization ?? input.authorization;
+    const grant = token ? await this.grant(token, undefined, ref ? 'reschedule' : 'create') : null;
     if (this.business.publication?.verificationRequired && !grant) deny('verification_required');
-    const a = input.appointment_id ? await this.target(input.appointment_id, (grant ?? deny('verification_required')).customerId) : undefined;
-    if (a) this.changePolicy(a, 'RESCHEDULE_APPOINTMENT');
-    const { t, scheduling, selected } = await this.policy(input.service_ids, input.appointment_type_id ?? a?.typeId ?? undefined);
-    const address = input.service_address ?? a?.serviceAddress ?? undefined;
+    const a = ref ? await this.target(ref.appointment_id, (grant ?? deny('verification_required')).customerId) : undefined;
+    if (a) {
+      if (a.revision !== ref!.revision) deny('stale_action');
+      this.changePolicy(a, 'RESCHEDULE_APPOINTMENT');
+    }
+    let ids: string[];
+    if (a) ids = originalServices(a).map(service => service.id);
+    else {
+      const { match, services } = resolveScope(await this.store.services(this.business.id, this.binding().versionId), input);
+      const parsed = serviceIds.safeParse(services.map(service => service.id));
+      if (match.status !== 'supported' || !parsed.success) return { ...match, status: 'clarify_service' };
+      ids = parsed.data;
+    }
+    ids.sort();
+    const { t, services, scheduling, selected } = await this.policy(ids, a?.typeId ?? input.appointment_type_id);
+    const address = a ? a.serviceAddress ?? undefined : t.location === 'on_site' ? input.location?.address : undefined;
     if (t.location === 'on_site' && !address) deny('missing_information', 'service_address');
-    const scope = slotScope.parse({ typeId: t.appointment_type_id, serviceIds: [...input.service_ids].sort(), address, area: input.service_area });
-    if (a) await this.assertOriginalScope(a, scope);
-    const expiresAt = new Date(Math.min(+this.now() + 300000, this.areaExpiry(scope)));
+    const location = a ? await this.originalLocation(a) : input.location?.country
+      ? normalizeLocation({ ...input.location, country: input.location.country }) : undefined;
+    this.checkLocation(services, location);
+    const scope = slotScope.parse({ typeId: t.appointment_type_id, serviceIds: ids, address, location });
+    const expiresAt = new Date(+this.now() + 300000);
     if (a) {
       const event = await this.calendar.get(this.business, a.googleCalendarEventId);
       if (!event || !this.matches(event, a) || +event.start !== +a.startTime || +event.end !== +a.endTime || event.etag !== a.providerETag)
@@ -210,7 +221,13 @@ export class AppointmentWorkflow {
     return {
       status: saved.length ? 'available' : 'no_availability',
       timezone: this.business.timezone,
-      available_slots: saved.map(s => ({ slot_id: s.id, start: this.local(s.startTime), end: this.local(s.endTime) }))
+      services: services.map(service => ({ service_id: service.id, name: service.name })),
+      appointment_type: t.name,
+      location_label: this.locationLabel(t, scope.address),
+      estimate_required: t.estimate_required === true,
+      fee_policy: t.fee_policy ?? undefined,
+      available_slots: saved.map(s => ({ slot_id: s.id, start: this.local(s.startTime), end: this.local(s.endTime),
+        spoken_time: this.spokenTime(s.startTime) }))
     };
   }
   private async slot(id: string | undefined, a?: Target) {
@@ -228,9 +245,10 @@ export class AppointmentWorkflow {
     });
     if (!row) deny('stale_slot');
     const scope = slotScope.parse(row.scope);
-    if (a) await this.assertOriginalScope(a, scope);
-    this.areaExpiry(scope);
+    if (a && (!sameIds(scope.serviceIds, originalServices(a).map(service => service.id)) || scope.typeId !== a.typeId
+      || scope.address !== (a.serviceAddress ?? undefined))) deny('stale_slot');
     const policy = await this.policy(scope.serviceIds, scope.typeId);
+    this.checkLocation(policy.services, scope.location);
     const interval = validateSlot(policy.scheduling, policy.selected, row.startTime, this.now());
     if (+interval.end !== +row.endTime) deny('stale_slot');
     return { row, scope, ...policy, interval };
@@ -239,144 +257,127 @@ export class AppointmentWorkflow {
     if (!t.estimate_required) return;
     if (!id) deny('missing_information', 'estimate_id');
     const row = await this.db.estimate.findFirst({ where: { id, ...this.binding() }, include: { context: { include: { services: true } } } });
-    const area = scope.area && this.business.publication?.serviceAreaCheck && this.areaSecret ? pricingAreaFingerprint(this.areaSecret, this.business.id, this.context.callId, scope.area.location) : null;
+    const area = scope.location && this.business.publication?.serviceAreaCheck && this.areaSecret ? pricingAreaFingerprint(this.areaSecret, this.business.id, this.context.callId, scope.location) : null;
     if (!row || row.context.areaFingerprint !== area || !sameIds(scope.serviceIds, row.context.services.map(s => s.serviceId))) deny('policy_restriction', 'estimate_scope');
   }
   private owner(id: string) { return { id, businessId: this.business.id, callLogId: this.callLogId }; }
-  private view(a: AppointmentAction): Outcome {
-    if (a.outcome) return outcome.parse(a.outcome);
-    if (a.state === 'PREPARED' && a.publicationRevision !== this.business.publication?.revision) return { status: 'stale_action' };
-    if (a.state === 'PREPARED') {
-      if (a.expiresAt <= this.now()) return { status: 'action_expired' };
-      const questions = frozenPayload.parse(a.payload).smsQuestions;
-      return { status: 'confirmation_required', action_token: a.id, question: a.question, expires_at: a.expiresAt.toISOString(),
-        ...(questions.length ? { sms_questions: questions } : {}) };
-    }
-    if (a.state === 'WITHDRAWN') return { status: 'withdrawn' };
-    if (a.state === 'REVIEW') return { status: 'staff_review_required' };
-    return { status: a.state === 'UNCERTAIN' ? 'uncertain_outcome' : 'operation_pending' };
+  private locationLabel(type: PublishedAppointmentType, address?: string) {
+    return (type.location === 'at_business' ? this.business.address : type.location === 'on_site' ? address : undefined) || undefined;
   }
-  private async withdraw(id: string): Promise<Outcome> {
-    const owner = this.owner(id);
-    this.assertHeld();
-    const changed = await this.db.appointmentAction.updateMany({ where: { ...owner, state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
-    if (changed.count) return { status: 'withdrawn' };
-    const current = await this.db.appointmentAction.findFirst({ where: owner });
-    if (!current) deny('stale_action');
-    return this.view(current);
+
+  private view(action: AppointmentAction): Outcome {
+    return action.outcome ? outcome.parse(action.outcome) : { status: 'operation_pending' };
   }
-  async prepare(input: PrepareInput): Promise<Outcome> {
-    if (input.action === 'WITHDRAW') {
-      if (!input.action_token) deny('missing_information', 'action_token');
-      return this.withdraw(input.action_token);
+
+  async write(input: WriteInput, allowNew: boolean): Promise<Outcome> {
+    const { kind, request_id, ...args } = input;
+    const binding = this.binding();
+    const owner = { businessId: binding.businessId, callLogId: binding.callLogId };
+    const requestId = directRequestId(kind, request_id);
+    const payloadFingerprint = fingerprint(args);
+    const authorization = input.kind === 'CREATE_APPOINTMENT' ? input.authorization : input.appointment_ref.authorization;
+    const existing = await this.db.appointmentAction.findUnique({
+      where: { businessId_callLogId_requestId: { ...owner, requestId } },
+    });
+    if (existing && existing.fingerprint !== payloadFingerprint) throw requestConflict();
+    const grant = authorization || this.business.publication?.verificationRequired || existing?.grantId
+      ? await this.grant(authorization, undefined, grantScope(kind)) : null;
+    if (existing) {
+      if (existing.grantId && existing.grantId !== grant?.id) deny('verification_required');
+      return this.status(existing.id, true);
     }
-    if (input.action === 'CREATE_LEAD' || input.action === 'REQUEST_STAFF_FOLLOWUP'
-      || input.lead_id || input.service_ids || input.service_location || input.reason || input.urgency) throw invalid();
-    const binding = this.binding(), fingerprint = digest(input);
-    const prior = await this.db.appointmentAction.findFirst({ where: { businessId: this.business.id, callLogId: this.callLogId, requestId: input.request_id } });
-    if (prior) {
-      if (prior.fingerprint !== fingerprint || prior.publicationRevision !== binding.publicationRevision) {
-        await this.db.appointmentAction.updateMany({ where: { id: prior.id, state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
-        deny('stale_action');
-      }
-      const result = this.view(prior);
-      if (result.status === 'confirmation_required') {
-        const failure = checkPreparedTranscript(this.context, prior);
-        if (failure) {
-          this.reportConfirmationFailure?.(failure);
-          if (failure === 'transcript_unavailable') deny('staff_review_required', 'confirmation_evidence_unavailable');
-          return this.withdraw(prior.id);
-        }
-      }
-      return result;
-    }
-    // A newly proposed action supersedes any earlier, unexecuted proposal, including after a correction.
-    await this.db.appointmentAction.updateMany({ where: { businessId: this.business.id, callLogId: this.callLogId, state: 'PREPARED' }, data: { state: 'WITHDRAWN' } });
+    if (!allowNew) deny('stale_action');
     if (!this.business.calendarId) throw calendarUnavailable();
-    const change = input.action !== 'CREATE_APPOINTMENT';
-    const grant = change || this.business.publication?.verificationRequired || input.authorization ? await this.grant(input.authorization, undefined, grantScope(input.action)) : null;
-    const a = change ? await this.target(input.appointment_id, grant!.customerId) : undefined;
-    const changeType = a ? this.changePolicy(a, input.action) : undefined;
-    if (change && (input.customer_name || input.customer_phone || input.problem_description || input.estimate_id)) throw invalid();
-    if (!change && input.appointment_id || input.action === 'CANCEL_APPOINTMENT' && input.slot_id || input.action_token) throw invalid();
-    const s = input.action !== 'CANCEL_APPOINTMENT' ? await this.slot(input.slot_id, a) : undefined;
-    const t = s?.t ?? changeType!;
-    if (!change && (!input.customer_name || !input.customer_phone)) deny('missing_information', 'customer_name_and_phone');
-    if (!change && grant) {
-      const customer = await this.db.customer.findFirst({ where: { id: grant.customerId, businessId: this.business.id, phoneNumber: input.customer_phone } });
-      if (!customer) deny('verification_required');
+
+    const ref = input.kind === 'CREATE_APPOINTMENT' ? undefined : input.appointment_ref;
+    const target = ref ? await this.target(ref.appointment_id, (grant ?? deny('verification_required')).customerId) : undefined;
+    const changeType = target && this.changePolicy(target, kind);
+    if (target && target.revision !== ref!.revision) deny('stale_action');
+    const s = input.kind === 'CANCEL_APPOINTMENT' ? undefined : await this.slot(input.slot_id, target);
+    const type = s?.t ?? changeType!;
+    if (input.kind === 'CREATE_APPOINTMENT') {
+      if (grant && !await this.db.customer.findFirst({
+        where: { id: grant.customerId, businessId: binding.businessId, phoneNumber: input.customer_phone },
+      })) deny('verification_required');
+      await this.estimate(input.estimate_id, s!.scope, type);
     }
-    if (s && !change) await this.estimate(input.estimate_id, s.scope, t);
-    const services = s ? s.services.map(x => ({ id: x.id, name: x.name })) : originalServices(a!);
-    const location = t.location === 'at_business' ? this.business.address
-      : t.location === 'on_site' ? s?.scope.address ?? a?.serviceAddress ?? '' : '';
-    const recipient = change && a ? (await this.db.customer.findUnique({
-      where: { id_businessId: { id: a.customerId, businessId: this.business.id } }, select: { phoneNumber: true },
-    }))?.phoneNumber : input.customer_phone;
-    const settings = this.business.publication?.communications;
-    const smsQuestions: ConsentQuestion[] = [];
-    if (this.smsSender && recipient && (grant || (this.context.inboundPhone && recipient === this.context.callerNumber))) {
-      const suppression = await this.db.smsSenderSuppression.findUnique({ where: { sender_recipient: { sender: this.smsSender, recipient } } });
-      if (!suppression?.blocked && settings?.smsUpdates
-        && !await customerSmsAllowed(this.db, this.business.id, recipient, updatePurpose, suppression?.consentAfter)) {
-        smsQuestions.push({ purpose: 'appointment_updates',
-          question: `May ${this.business.name} text appointment updates to the number ending in ${recipient.slice(-4)}?` });
-      }
-      if (!suppression?.blocked && settings?.reminders && s && +s.row.startTime > +this.now() + settings.reminderLeadMinutes * 60_000
-        && (!a || !await customerSmsAllowed(this.db, this.business.id, recipient, reminderPurpose(a.id), suppression?.consentAfter))) {
-        smsQuestions.push({ purpose: 'reminders',
-          question: `May ${this.business.name} send one text reminder for this appointment to the number ending in ${recipient.slice(-4)}?` });
-      }
+    const services = target ? originalServices(target) : s!.services.map(service => ({ id: service.id, name: service.name }));
+    const location = this.locationLabel(type, s?.scope.address ?? target?.serviceAddress ?? undefined);
+    const subject = type.name + ' for ' + services.map(service => service.name).join(' and ');
+    let action: string;
+    if (input.kind === 'CREATE_APPOINTMENT') {
+      action = 'book ' + subject + ' on ' + this.spokenTime(s!.row.startTime)
+        + (location ? ' at ' + location : '') + ' for ' + input.customer_name + ' on ' + input.customer_phone;
+    } else {
+      action = (s ? 'move ' : 'cancel ') + subject + ' on ' + this.spokenTime(target!.startTime)
+        + (target!.serviceAddress ? ' at ' + target!.serviceAddress : '') + (s ? ' to ' + this.spokenTime(s.row.startTime) : '');
     }
-    const payload = frozenPayload.parse({
-      calendarLocation: change ? undefined : location,
-      typeId: t.appointment_type_id,
-      typeName: t.name,
-      services,
-      customer_name: input.customer_name,
-      customer_phone: input.customer_phone,
-      problem_description: input.problem_description,
-      smsQuestions,
-      estimate_id: input.estimate_id,
-      calendarId: this.business.calendarId,
-      googleSubject: this.business.googleSubject ?? null
+    const question = 'Should I ' + action + (type.fee_policy ? ', with this policy: ' + type.fee_policy : '') + '?';
+    const confirmed = confirmationEvidence(this.context, question);
+    if (!confirmed) return { status: 'confirmation_required', question };
+    const evidence = digest(confirmed);
+    if (await this.db.appointmentAction.findFirst({ where: { ...owner, kind, evidence } })) throw requestConflict();
+    const pending = await this.db.appointmentAction.findFirst({
+      where: { businessId: binding.businessId, state: { in: [...activeStates] },
+        ...(target ? { appointmentId: target.id } : { callLogId: binding.callLogId, kind }) },
     });
-    const when = (d: Date) => DateTime.fromJSDate(d, { zone: this.business.timezone }).toFormat('cccc, LLLL d, yyyy, h:mm a ZZZZ');
-    const action = change ? (s ? 'reschedule' : 'cancel') : 'book';
-    const times = a ? when(a.startTime) + (s ? ' to ' + when(s.row.startTime) : '') : when(s!.row.startTime);
-    const geography = s?.scope.area?.location;
-    const area = geography ? [geography.city,geography.region,geography.postal_code,geography.country].filter(Boolean).join(' ') : '';
-    const detail = [t.name, 'for ' + services.map(x => x.name).join(' and '), times, location ? 'at ' + location : t.location.replace('_', ' '),
-    input.customer_name ? 'for ' + input.customer_name : '', input.customer_phone ? 'contact number ' + input.customer_phone : '',
-    area, s ? t.duration_minutes + ' minutes' : '', input.problem_description ?? '',
-    t.fee_policy ?? ''].filter(Boolean).join(', ');
-    const question = 'Would you like me to ' + action + ' ' + detail + '?';
-    const turns = this.context.turns;
-    if (!turns || this.context.turnDelivery === null) {
-      this.reportConfirmationFailure?.('transcript_unavailable');
-      deny('staff_review_required', 'confirmation_evidence_unavailable');
+    if (pending) {
+      if (pending.callLogId === binding.callLogId) await this.status(pending.id, true);
+      return { status: 'operation_pending' };
     }
-    const expiresAt = new Date(Math.min(+this.now() + 300000, s ? +s.row.expiresAt : Infinity, grant?.authorizedUntil?.getTime() ?? Infinity));
+
+    const padded = s ? reserved(s.scheduling, s.interval) : undefined;
+    if (target && s && padded && (await occupied(this.store, this.calendar, s.scheduling, padded, target.bookingRequestId, target))
+      .some(interval => overlaps(interval, padded))) return { status: 'booking_conflict' };
+    let original: CalendarEvent | null = null;
+    if (target) {
+      original = await this.calendar.get(this.business, target.googleCalendarEventId);
+      if (original && (!this.matches(original, target) || !original.etag || target.providerETag !== original.etag
+        || +original.start !== +target.startTime || +original.end !== +target.endTime)) {
+        deny('staff_review_required', 'calendar_event_changed');
+      }
+      if (!original && (s || !target.providerETag || !await this.calendar.absenceVerified?.(this.business, target.googleCalendarEventId))) {
+        deny('staff_review_required', 'calendar_event_changed');
+      }
+      if (original && (s ? !this.calendar.move : !this.calendar.cancel)) deny('staff_review_required');
+    }
     this.assertHeld();
-    const row = await this.db.appointmentAction.create({
-      data: {
-        ...binding,
-        kind: input.action,
-        requestId: input.request_id,
-        fingerprint,
-        payload: json(payload),
-        slotId: s?.row.id,
-        grantId: grant?.id,
-        appointmentId: a?.id,
-        appointmentRevision: a?.revision,
-        question,
-        turnCount: turns.length,
-        transcriptDigest: preparedTranscriptDigest(turns),
-        createdAt: this.now(),
-        expiresAt
+    const journal = await this.db.appointmentAction.create({ data: {
+      ...binding, kind, requestId, fingerprint: payloadFingerprint, state: 'EXECUTING', evidence,
+      payload: json({ typeId: type.appointment_type_id, typeName: type.name, services,
+        calendarId: this.business.calendarId, googleSubject: this.business.googleSubject ?? null }),
+      appointmentId: target?.id, appointmentRevision: target?.revision,
+      providerETag: original?.etag, slotId: s?.row.id, grantId: grant?.id,
+      reservedStart: padded?.start, reservedEnd: padded?.end,
+      expiresAt: s?.row.expiresAt ?? this.now(),
+    } });
+    try {
+      this.assertHeld();
+      if (input.kind === 'CREATE_APPOINTMENT' && s) {
+        await this.bookings.createLocked({
+          business_id: binding.businessId, booking_request_id: journal.id, service_id: s.selected.id,
+          customer_name: input.customer_name, customer_phone: input.customer_phone, service_address: s.scope.address ?? '',
+          calendar_location: location, problem_description: type.name, appointment_start: s.row.startTime.toISOString(),
+        }, this.business, this.context, this.assertHeld, s.selected);
+        return this.view(await this.db.appointmentAction.findUniqueOrThrow({ where: { id: journal.id } }));
       }
-    });
-    return this.view(row);
+      if (!target) deny('stale_action');
+      if (s) {
+        if (!original || !this.calendar.move) deny('staff_review_required');
+        const event = await this.calendar.move(this.business, original, s.interval, journal.id);
+        if (!this.matches(event, target) || event.operationId !== journal.id || +event.start !== +s.interval.start
+          || +event.end !== +s.interval.end) throw calendarUnavailable();
+        return await this.commitChange(journal, target, event, 'updated');
+      }
+      if (original) await this.calendar.cancel!(this.business, original);
+      return await this.commitChange(journal, target, null, original ? 'deleted' : 'verified_absent');
+    } catch (error) {
+      if (kind === 'CREATE_APPOINTMENT' && error instanceof AppError
+        && ['CALENDAR_UNAVAILABLE', 'SLOT_UNAVAILABLE'].includes(error.code)) {
+        return this.finish(journal, { status: error.code === 'SLOT_UNAVAILABLE' ? 'booking_conflict' : 'provider_unavailable' }, 'FAILED');
+      }
+      return this.finish(journal, { status: 'operation_pending' }, 'UNCERTAIN');
+    }
   }
   private async finish(a: AppointmentAction, result: Outcome, state: 'FAILED' | 'REVIEW' | 'UNCERTAIN') {
     this.assertHeld();
@@ -418,13 +419,6 @@ export class AppointmentWorkflow {
         }
       });
       if (changed.count !== 1) deny('stale_action');
-      await tx.smsNotification.updateMany({
-        where: { businessId: this.business.id, appointmentId: a.id, appointmentRevision: a.revision, state: { in: [...queuedSms] }, dispatchStartedAt: null },
-        data: { state: 'INVALIDATED' }
-      });
-      const payload = frozenPayload.parse(action.payload);
-      await queueAppointmentSms(tx, { ...a, ...updated, revision }, move ? 'appointment-rescheduled' : 'appointment-cancelled',
-        this.context.callId, action.id, this.now(), payload.smsGranted, action.createdAt);
       await tx.appointmentChange.create({
         data: {
           businessId: this.business.id,
@@ -434,109 +428,20 @@ export class AppointmentWorkflow {
           before: snapshot(a),
           after: snapshot(updated),
           providerOutcome,
-          notificationIntent: move ? 'appointment_rescheduled' : 'appointment_cancelled'
+          notificationIntent: 'none'
         }
       });
     });
     return result;
-  }
-  async execute(id: string, kind: ActionKind): Promise<Outcome> {
-    const a = await this.db.appointmentAction.findFirst({ where: { ...this.owner(id), kind } });
-    if (!a) deny('stale_action');
-    if (a.state !== 'PREPARED') return this.status(id);
-    if (a.expiresAt <= this.now()) return { status: 'action_expired' };
-    const p = frozenPayload.parse(a.payload);
-    if (a.publicationRevision !== this.binding().publicationRevision || a.versionId !== this.binding().versionId) deny('stale_action');
-    if (p.calendarId !== this.business.calendarId || p.googleSubject !== (this.business.googleSubject ?? null)) deny('staff_review_required');
-    const turns = this.context.turns;
-    const confirmation = evaluatePreparedConfirmation(this.context, a, p.smsQuestions);
-    if (confirmation.status !== 'confirmed') {
-      this.reportConfirmationFailure?.(confirmation.reason);
-      if (confirmation.status === 'withdrawn') return this.withdraw(id);
-      if (confirmation.status === 'staff_review_required') deny('staff_review_required', 'confirmation_evidence_unavailable');
-      return this.view(a);
-    }
-    const { smsGranted } = confirmation;
-    const grant = a.grantId ? await this.grant(undefined, a.grantId, grantScope(kind)) : null;
-    const target = a.appointmentId ? await this.target(a.appointmentId, (grant ?? deny('verification_required')).customerId) : undefined;
-    if (target) {
-      this.changePolicy(target, kind);
-      if (target.revision !== a.appointmentRevision) deny('stale_action');
-      if (await this.db.appointmentAction.findFirst({ where: { businessId: this.business.id, appointmentId: target.id, state: { in: [...activeStates] } } })) deny('operation_pending');
-    }
-    const s = kind !== 'CANCEL_APPOINTMENT' ? await this.slot(a.slotId ?? undefined, target) : undefined;
-    if (s && !target) await this.estimate(p.estimate_id, s.scope, s.t);
-    const padded = s ? reserved(s.scheduling, s.interval) : undefined;
-    // Creation checks conflicts under this same calendar lock in AppointmentService immediately before insertion.
-    if (target && s && padded && (await occupied(this.store, this.calendar, s.scheduling, padded, target.bookingRequestId, target)).some(v => overlaps(v, padded))) {
-      return this.finish(a, { status: 'booking_conflict' }, 'FAILED');
-    }
-    let original: CalendarEvent | null = null;
-    if (target) {
-      original = await this.calendar.get(this.business, target.googleCalendarEventId);
-      if (original && (!this.matches(original, target) || !original.etag || (target.providerETag && target.providerETag !== original.etag)
-        || +original.start !== +target.startTime || +original.end !== +target.endTime)) return this.finish(a, { status: 'staff_review_required' }, 'FAILED');
-      if (!original && (kind !== 'CANCEL_APPOINTMENT' || !target.providerETag || !await this.calendar.absenceVerified?.(this.business, target.googleCalendarEventId))) {
-        return this.finish(a, { status: 'staff_review_required' }, 'FAILED');
-      }
-    }
-    this.assertHeld();
-    const claimed = await this.db.appointmentAction.updateMany({
-      where: { id, state: 'PREPARED', expiresAt: { gt: this.now() } },
-      data: {
-        state: 'EXECUTING',
-        evidence: digest([a.fingerprint, turns]),
-        payload: json({ ...p, smsGranted }),
-        providerETag: original?.etag,
-        reservedStart: padded?.start,
-        reservedEnd: padded?.end
-      }
-    });
-    if (!claimed.count) return { status: 'stale_action' };
-    const executing = { ...a, payload: { ...p, smsGranted }, reservedStart: padded?.start ?? null, reservedEnd: padded?.end ?? null };
-    try {
-      this.assertHeld();
-      if (!target && s) {
-        await this.bookings.createLocked({
-          business_id: this.business.id,
-          booking_request_id: id,
-          service_id: s.selected.id,
-          customer_name: p.customer_name!,
-          customer_phone: p.customer_phone!,
-          service_address: s.scope.address ?? '',
-          calendar_location: p.calendarLocation,
-          problem_description: p.problem_description ?? p.typeName,
-          appointment_start: s.row.startTime.toISOString(),
-        },
-          this.business, this.context, this.assertHeld, s.selected);
-        const saved = await this.db.appointmentAction.findUniqueOrThrow({ where: { id } });
-        return this.view(saved);
-      }
-      if (!target) deny('stale_action');
-      if (s) {
-        if (!original || !this.calendar.move) deny('staff_review_required');
-        const event = await this.calendar.move(this.business, original, s.interval, id);
-        if (!this.matches(event, target) || event.operationId !== id || +event.start !== +s.interval.start || +event.end !== +s.interval.end) throw calendarUnavailable();
-        return await this.commitChange(executing, target, event, 'updated');
-      }
-      if (original) {
-        if (!this.calendar.cancel) deny('staff_review_required');
-        await this.calendar.cancel(this.business, original);
-      }
-      return await this.commitChange(executing, target, null, original ? 'deleted' : 'already_absent');
-    } catch (error) {
-      if (kind === 'CREATE_APPOINTMENT' && error instanceof AppError && ['CALENDAR_UNAVAILABLE', 'SLOT_UNAVAILABLE'].includes(error.code))
-        return this.finish(a, { status: error.code === 'SLOT_UNAVAILABLE' ? 'booking_conflict' : 'provider_unavailable' }, 'FAILED');
-      return this.finish(a, { status: 'uncertain_outcome' }, 'UNCERTAIN');
-    }
   }
   async status(id: string, recheckReviewed = false): Promise<Outcome> {
     const a = await this.db.appointmentAction.findFirst({ where: this.owner(id) });
     if (!a) deny('stale_action');
     if (a.state !== 'UNCERTAIN' && a.state !== 'EXECUTING' && !(recheckReviewed && a.state === 'REVIEW' && a.evidence)) return this.view(a);
     const p = frozenPayload.parse(a.payload);
-    if (!this.business.calendarId) return { status: 'provider_unavailable' };
-    if (p.calendarId !== this.business.calendarId || p.googleSubject !== (this.business.googleSubject ?? null)) return this.finish(a, { status: 'staff_review_required' }, 'REVIEW');
+    if (p.calendarId !== this.business.calendarId || p.googleSubject !== (this.business.googleSubject ?? null)) {
+      return { status: 'operation_pending', reason: 'original_calendar_unavailable' };
+    }
     // Recovery only observes external state. No provider mutation is repeated here.
     try {
       if (a.kind === 'CREATE_APPOINTMENT') {
@@ -549,7 +454,7 @@ export class AppointmentWorkflow {
         if (!found || found.id !== attempt.eventId || found.businessId !== this.business.id || found.bookingRequestId !== id
           || found.status !== 'confirmed' || found.fingerprint !== attempt.fingerprint || +found.start !== +attempt.startTime || +found.end !== +attempt.endTime
           || !bookingLocationMatches(found, attempt))
-          return this.finish(a, { status: 'staff_review_required' }, 'REVIEW');
+          return this.finish(a, { status: 'operation_pending' }, 'UNCERTAIN');
         this.assertHeld();
         await this.store.confirm(attempt, found.etag, this.now());
         return this.view(await this.db.appointmentAction.findUniqueOrThrow({ where: { id } }));
@@ -562,7 +467,7 @@ export class AppointmentWorkflow {
       const slot = a.slotId ? await this.db.appointmentSlot.findUnique({ where: { id: a.slotId } }) : null;
       if (slot && found && this.matches(found, target) && found.operationId === id && +found.start === +slot.startTime && +found.end === +slot.endTime)
         return this.commitChange(a, target, found, 'verified_update');
-      return this.finish(a, { status: 'staff_review_required' }, 'REVIEW');
-    } catch { return { status: 'uncertain_outcome' }; }
+      return this.finish(a, { status: 'operation_pending' }, 'UNCERTAIN');
+    } catch { return { status: 'operation_pending' }; }
   }
 }
