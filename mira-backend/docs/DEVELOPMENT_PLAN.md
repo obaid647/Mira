@@ -140,7 +140,7 @@ Use `Cambridge_Painting_Sample_Pricing.xlsx` as a schema fixture, not approved c
 - [x] Extend the service matcher to distinguish intentional multi-service requests, partial coverage, ambiguous candidates, unsupported requests, and an unavailable catalogue.
 - [x] Implement verified service, coverage and knowledge retrieval with structured facts and gap records. The Phase 6 endpoint map lists the consolidated tools.
 - [x] Return approved sources and version metadata. Caller FAQ lookup uses normalized approved question phrasings, with optional `Also ask` entries in the same v1 document. Use staff assistance when approved facts are missing, conflicting, or unavailable.
-- [x] Verify service-specific location rules and issue five-minute tokens bound to tenant, call, scope, normalized location, and publication revision. A rollback creates a new revision, even when it restores the original version ID.
+- [x] Verify service-specific location rules and bind coverage to the normalized location and current publication within the backend. A rollback creates a new revision, even when it restores the original version ID.
 - [x] Deduplicate gaps, omit personal details, and add tenant-scoped operator review through `list-knowledge-gaps`. Reviewed answers use the existing publication workflow.
 - [ ] Apply the migration and canonical tool definitions to the Railway and Retell staging environment. Exercise approved facts, missing knowledge, coverage, and tenant routing on two dedicated inbound numbers. Verify the applicable booking and lead paths. [Staging instructions](retell-setup.md)
 
@@ -155,17 +155,17 @@ Use `Cambridge_Painting_Sample_Pricing.xlsx` as a schema fixture, not approved c
 **Implementation status.** The shared backend, migration, and canonical tool definitions are implemented and verified locally. Hosted staging acceptance remains open.
 
 - [x] Add `src/modules/pricing/` with requirements lookup, quote input and context validation, pure exact arithmetic, and transactional persistence. Add `PricingContext`, `PricingContextService`, `Estimate`, and `EstimateLine` with tenant-scoped relationships, RLS, and restricted grants.
-- [x] Implement pricing requirements and `calculate_estimate` on the signed Retell API. Phase 6 exposes requirements through `resolve_service_request`. Verify the entire project and use the approved workbook for fields, rates, and policies. Return approved questions for recoverable input gaps and staff-review outcomes for unsupported pricing.
+- [x] Implement pricing requirements and `calculate_estimate` on the signed Retell API. Phase 6 returns approved estimate prompts with business information and calculates estimates in one request. Verify the entire project and use the approved workbook for fields, rates, and policies. Return approved questions for recoverable input gaps and staff-review outcomes for unsupported pricing.
 - [x] Calculate fixed, per-unit and hourly low/high components across services. Apply approved ordered adjustments, project minimum and explicit tax policy. Use the approved project rounding rule and the configured currency. Expired, incompatible and republished contexts cannot produce a range.
 - [x] Persist raw and resolved inputs, exact line provenance, assumptions, publication revision, source rows and hash, and tax and total amounts. Each estimate is non-binding and requires staff review. Concurrent identical retries share one result. The tenant-scoped estimate ID is available for future staff follow-up.
 - [x] Test S001 walls, S002 cabinets, S003 exterior, and a bicycle business with fixed and hourly components, another currency and timezone, no location requirement, and disabled and staff-only cases. The sandbox wall case produces $624–$1,040 from 416 square feet at fictional rates of $1.50–$2.50. The cabinet case prices doors and drawers separately.
 - [x] Update the canonical schemas, API examples, workbook policies, and shared Retell estimate wording. Every successful range is preliminary, non-binding, based on supplied details, subject to change, and requires staff review before an official quote.
-- [ ] Validate the hosted Railway migration, Retell tool import, dedicated inbound routing, and spoken estimate handling on staging. [Staging steps](retell-setup.md#railway-and-retell-staging-acceptance)
+- [ ] Validate the hosted Railway migration, Retell tool import, dedicated inbound routing, and spoken estimate handling on staging. [Staging steps](retell-setup.md)
 - [ ] Compare against the original Cambridge Painting workbook when available. The three local smoke-test copies contain the same seven Math Tests cases. All seven expected results were independently calculated from the input cells and included in the generated sandbox regression fixture. The original workbook has yet to be located.
 
 The additive migration `202612050001_pricing` creates the four pricing tables. On an isolated database, run `npm run db:deploy` before enabling the tools. The pricing repository uses the shared business lock and a transaction to keep publication, call ownership, idempotency, and estimate lines consistent. Contexts expire within five minutes and sooner when the applicable rate date or verified area proof expires.
 
-**Local validation.** `npm test` passed 211 tests. `npm run test:database` passed 32 tests on disposable PostgreSQL, including signed requests, tenant isolation, concurrent retries, transactional recovery, publication and rollback, and an upgrade with existing bookings. The build, TypeScript check, Prisma validation, and Retell schema generation passed. [API contract](api.md#non-binding-estimates) · [Workbook policies](configuration-import.md#approving-estimate-policies)
+**Local validation.** `npm test` passed 211 tests. `npm run test:database` passed 32 tests on disposable PostgreSQL, including signed requests, tenant isolation, concurrent retries, transactional recovery, publication and rollback, and an upgrade with existing bookings. The build, TypeScript check, Prisma validation, and Retell schema generation passed. [API contract](api.md#estimates-and-writes) · [Workbook policies](configuration-import.md#approving-estimate-policies)
 
 ## Phase 4 — Complete appointment management
 
@@ -232,42 +232,27 @@ Reuse `src/modules/appointments/availability.service.ts`, `appointment.service.t
 
 ## Phase 6 — Retell agent integration
 
-Use `Cambridge_Painting_Retell_Agent.json` as a requirements reference for a single reusable Retell agent template, not a verified deployable export or a business-specific production flow.
+**Implementation status.** The eight-tool contract, direct write journal, generated schemas, and reusable draft are implemented locally. Node 24 type checking, 226 unit tests, and 41 disposable PostgreSQL tests passed. Hosted inbound acceptance remains open.
 
-- [x] Normalize Canadian coverage and verify that an equivalent province name or code works across area verification, estimates, and appointment eligibility.
-- [x] Enable private consented SMS links for existing customer verification. Exercise appointment creation, changes, recovery, and cross-tenant denial through the signed contract with disposable PostgreSQL and mocked providers.
-- [x] Profile all 21 endpoints locally and remove redundant call-context writes, number routing loads, and the duplicate Calendar conflict query on creation. [Local measurements](end-to-end.md#phase-6-retell-tool-timing)
-- [x] Make prepared-action confirmation recoverable after interruptions and accept clear conversational replies after the full readback. Verify signed transcript binding, explicit corrections and refusals, separate SMS consent, and duplicate mutation handling in local tests. Record failures with request IDs and fixed reason codes.
-- [ ] Verify the revised readback and interruption handling on an unpublished staging voice agent. [Phone acceptance scenarios](end-to-end.md#appointment-lifecycle-acceptance)
-- [ ] Verify link receipt and browser confirmation on a real inbound staging call, then confirm creation, reschedule, cancellation, and staff fallback using a dedicated test Calendar and Twilio sender.
-- [x] Consolidate the local signed Retell API to 11 routes, with strict generated schemas, server-side policy, and one prepared-action commit. Reuse the existing tables and lock order. [Refactor measurements](end-to-end.md#phase-6-backend-refactor)
-- [x] Accept verified service IDs for estimate and booking resolution. Validate the full scope against the current tenant publication before applying pricing or coverage rules. [API contract](api.md#non-binding-estimates)
-- [ ] Create or replace an unpublished test agent from the shared template; retire disposable demo agents as needed. Confirm the workspace supports the draft node types/models/settings and let Retell assign actual IDs.
-- [ ] Replace all proposed painting tool URLs with canonical `/api/retell/` URLs and regenerate argument schemas from backend. Inject business display name, greeting, locale, timezone, enabled capabilities and approved routing during provisioning; resolve identity server-side. Configure dedicated tools key, correct agent ID and inbound test number. Keep secrets outside source control; rotate any genuinely exposed credential.
-- [ ] Add mandatory startup business-information call before other tools; verify its success. Keep fixed tenant context throughout the call.
-- [ ] Attach only resolution, knowledge, estimates and availability to general customer assistance. Route private access, policy, opt-out, preparation, commit and recovery through dedicated function steps. Use prepared-action tokens; reset them on corrected details or intent changes. Do not enable global Flex Mode without testing.
-- [ ] Tune speech while waiting: short relevant acknowledgment, no repeated filler or premature outcomes. Ask only missing questions, allow interruptions, corrections and multiple requests. Do not pressure bookings. Test colloquial voice and interruption handling.
-- [ ] Handle all tool statuses including no slots, missing knowledge, ambiguous services, manual quote, unknown action outcome and outages. Use `get_action_status` before retrying uncertain mutations.
-- [ ] Attach matching approved KB only after indexing. Replace fictional transfer number with approved E.164 number, verify marketing email and transfer availability. Review recording notice, retention and PII settings (draft stores everything; contact memory off). Exercise the private confirmation and staff fallback on the staging agent.
-- [ ] Test each tool individually, then run simulated calls and staging phone calls. Verify capability-based fallbacks, then cut over the backend and agent together with the previous matched versions available for rollback.
-
-**Done when:** the 11-tool backend and matching agent pass hosted acceptance on two sandbox tenants, with safe fallbacks for disabled capabilities, verified outcomes and recovery, and measured caller wait times. Local backend checks complete the refactor work package. The agent integration and hosted Phase 6 acceptance remain open.
+- [x] Consolidate approved business facts, service matching, knowledge and coverage in the business-information tool. Resolve estimate and availability scope in a single request and retain evidence in Mira.
+- [x] Execute the four confirmed writes directly using signed transcript evidence. Preserve customer verification, appointment ownership, scoped retries and read-only reconciliation after uncertain outcomes.
+- [x] Retire optional SMS dispatch. Preserve verification texts, inbound suppression, provider status callbacks, and historical records. Suppress queued optional SMS during coordinated cutover.
+- [x] Generate eight schemas and an unpublished Conversation Flow definition from the same server validators.
+- [ ] Run the hosted acceptance scenarios on two inbound staging numbers, including confirmed readbacks, browser verification, response wording, call counts and a dedicated Calendar and sender.
+- [ ] Drain the previous release and switch the backend and matching agent after staging passes. Keep the prior matched artifacts through staging. [Staging and cutover](retell-setup.md)
 
 ## 4. Canonical Retell API map
 
 | Tool | Responsibility |
 |---|---|
-| `get_business_information` | Startup, refresh and approved structured facts |
-| `resolve_service_request` | Verified services, requested details, coverage and pricing requirements |
-| `search_business_knowledge` | Approved answers and automatic gap recording |
-| `calculate_estimate` | Deterministic non-binding range |
-| `check_availability` | Eligible times and scoped reschedule search |
-| `access_appointments` | Consented private verification, grants and appointment pages |
-| `prepare_action` | Freeze or withdraw an appointment or staff proposal |
-| `commit_action` | Execute the confirmed stored proposal |
-| `get_action_status` | Recover an uncertain durable outcome |
-| `handle_call_policy` | Live marketing, correction, safety, complaint and transfer decisions |
-| `record_sms_opt_out` | Apply explicitly confirmed SMS withdrawal |
+| get_business_information | Startup, approved business facts, scope, coverage and FAQs |
+| calculate_estimate | Deterministic non-binding estimates |
+| check_availability | Eligible local times and original-scope reschedule search |
+| access_appointments | Consented browser verification, grants and appointment pages |
+| create_appointment | Confirmed booking |
+| reschedule_appointment | Verified update of an existing event |
+| cancel_appointment | Verified cancellation of an existing event |
+| create_lead | Confirmed lead or callback request |
 
 ## Phase 7 — Production reliability and pilot launch
 

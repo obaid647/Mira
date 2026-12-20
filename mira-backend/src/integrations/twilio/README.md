@@ -1,3 +1,3 @@
-Twilio carries inbound voice through the manually configured Retell SIP trunk. This backend does not provision numbers or handle audio. See [Retell setup](../../../docs/retell-setup.md).
+# Twilio verification SMS
 
-The Twilio adapter uses `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and the shared `TWILIO_PHONE_NUMBER`. It sends with an eight-second timeout and SDK retries disabled. The dispatcher passes an attempt-specific callback URL using `TWILIO_WEBHOOK_ORIGIN`. Incoming messages and delivery callbacks are signed form posts, validated against the configured public origin and exact path and query. Configure `POST /api/webhooks/twilio/inbound` for the existing sender. The API attaches `/api/webhooks/twilio/status` per message. [Notification states and recovery](../../modules/notifications/README.md).
+Configure the existing Twilio sender, account credentials, public webhook origin, and verification origin. Twilio sends signed form requests to /api/webhooks/twilio/inbound and /api/webhooks/twilio/status. Mira uses the sender only for consented appointment verification. STOP and START are handled at the sender level and signed provider receipts are retained.

@@ -42,9 +42,8 @@ Use an `.xlsx` file with the eight exact sheet names below. Put headers on row 1
 
 Set `schema_version` to `1`. Supply `configuration_version`, `business_name`, `timezone` (IANA), and `currency` (ISO 4217). Optional keys are `knowledge_version`, `public_phone` (E.164), `public_email`, `public_address`, `marketing_email`, `transfer_phone`, `booking_search_horizon_days`, `booking_notice_minutes`, and `slot_interval_minutes`. Pricing keys become required when estimates are enabled.
 
-Business capability flags default to false. The keys are `estimates_enabled`, `direct_booking_enabled`, `lead_capture_enabled`, `service_area_check_enabled`, `verification_required`, `transfer_enabled`, and `reminders_enabled`. Transfer requires a phone. Area checking requires a supported area. Direct booking requires hours and a bookable direct appointment type linked to an offered service.
+Business capability flags default to false. The keys are `estimates_enabled`, `direct_booking_enabled`, `lead_capture_enabled`, `service_area_check_enabled`, `verification_required`, and `transfer_enabled`. Transfer requires a phone. Area checking requires a supported area. Direct booking requires hours and a bookable direct appointment type linked to an offered service.
 
-Phase 5 adds `sms_updates_enabled`, `staff_followup_enabled`, and `marketing_redirection_enabled`, which each default to false. Set `reminder_lead_minutes` to a positive whole number when the approved timing differs from the default of 1,440 minutes. Use a semicolon-separated list of approved E.164 staff numbers in `staff_sms_destinations`. Leaving it blank puts follow-ups in the operator queue. Use `staff_term` for the approved spoken role and `callback_within_minutes` only when the business has approved a callback expectation.
 
 An approved `marketing_email` is used only when marketing redirection is enabled and solicitation is confirmed. A missing email allows the agent to decline politely. Transfer uses `transfer_phone` during the published Business Hours and also requires the documented operator attestation after a staging test. Set workflow flags and routing values in the workbook. The DOCX remains the source for approved caller-facing answers.
 
@@ -100,3 +99,7 @@ Give each appointment type a stable ID and a caller-facing name. Classify direct
 The Appointments sheet accepts optional columns `reschedule_allowed`, `cancel_allowed`, `reschedule_notice_minutes`, `cancel_notice_minutes` and `estimate_required`. Changes need explicit published permission per type. Blank permission routes a change to staff. A notice limit applies to time remaining until the original visit. Estimates are optional by default. An explicit prerequisite requires an estimate from the same call, service scope, geographic context and publication. Approved fee policy text can be read back. Phase 4 does not collect fees.
 
 Publish revised workbooks through the normal review process. Refresh call context after publishing or rolling back. See [Phase 4 testing](phase-4-testing.md).
+
+### Phase 6 workbook fields
+
+Use the approved business information, services, pricing, coverage and appointment fields for new imports. Remove retired appointment SMS, reminder, marketing and staff-dispatch settings from the Business Info sheet before staging it. Active published records and their source files are preserved.
