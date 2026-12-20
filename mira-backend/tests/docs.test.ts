@@ -148,18 +148,12 @@ describe('Interactive API documentation', () => {
   it('keeps generated Retell definitions aligned with the signed API contract', async () => {
     const { app } = setup();
     const { body: spec } = await request(app).get('/openapi.json');
-    const flow = JSON.parse(await readFile(new URL('../docs/retell-flow-draft.json', import.meta.url), 'utf8'));
-    expect(flow.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(Object.keys(retellArguments).sort());
-    expect(flow.nodes.find((node: { id: string }) => node.id === flow.start_node_id))
-      .toMatchObject({ type: 'function', tool_id: 'mira-get-business-information', wait_for_result: true });
     for (const name of Object.keys(retellArguments)) {
       const operation = spec.paths['/api/retell/' + name.replaceAll('_', '-')].post;
       const input = operation.requestBody.content['application/json'].schema.properties.args.$ref.split('/').at(-1);
       const { properties, required, additionalProperties } = spec.components.schemas[input];
       const definition = JSON.parse(await readFile(new URL('../docs/retell-functions/' + name + '.json', import.meta.url), 'utf8'));
-      const retellTool = flow.tools.find((tool: { name: string }) => tool.name === name);
-      expect(retellTool).toMatchObject({ method: 'POST', args_at_root: false, parameters: definition,
-        url: 'https://mira-staging.example/api/retell/' + name.replaceAll('_', '-') });
+      expect(definition.type, name).toBe('object');
       expect(definition.required, name).toEqual(required);
       expect(definition.additionalProperties, name).toEqual(additionalProperties);
       const parameters = Object.fromEntries(Object.entries(definition.properties).map(([key, property]) => {

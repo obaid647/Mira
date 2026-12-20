@@ -52,15 +52,15 @@ Open `/docs` for Swagger or `/openapi.json` for the shared contract. Retell tool
 
 Provision tenants through the [operator API](docs/multi-tenancy.md). Use the [private import CLI](docs/configuration-import.md) to stage, approve, publish, and roll back Excel and Word revisions. See the [API examples](docs/api.md) and [Retell setup](docs/retell-setup.md).
 
-Booking, lead, and staff follow-up tools use exact prepared-action tokens. Appointment texts require an enabled tenant capability and explicit caller consent. Updates become eligible after signed call completion or the ten-minute fallback. Reminders follow the appointment revision and the approved lead time. See [notification behavior and recovery](src/modules/notifications/README.md).
+Appointment and lead tools use direct writes after signed caller confirmation. Keep the same request ID and arguments when retrying. Outbound SMS is limited to customer verification. See [verification SMS behavior](src/modules/notifications/README.md).
 
-To enable private customer verification, set `APPOINTMENT_VERIFICATION_ORIGIN` to the public HTTPS backend origin without a trailing slash and `APPOINTMENT_OTP_SECRET` to a dedicated random secret of at least 32 characters. Use the same settings on every instance. Verification uses the existing `RETELL_API_KEY`, `SMS_ENABLED=true`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, and production `TWILIO_WEBHOOK_ORIGIN` configuration. Verification texts are sent during the call after separate consent. If a deployment interrupts submission, the challenge may expire before a text arrives. The agent uses staff assistance when verification cannot be completed. See [Retell setup](docs/retell-setup.md#shared-appointment-instructions).
+To enable private customer verification, set `APPOINTMENT_VERIFICATION_ORIGIN` to the public HTTPS backend origin without a trailing slash and `APPOINTMENT_OTP_SECRET` to a dedicated random secret of at least 32 characters. Use the same settings on every instance. Verification uses the existing `RETELL_API_KEY`, `SMS_ENABLED=true`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, and production `TWILIO_WEBHOOK_ORIGIN` configuration. Verification texts are sent during the call after separate consent. See [Retell setup](docs/retell-setup.md).
 
 ## Booking and recovery
 
 A PostgreSQL session advisory lock serializes bookings per calendar. A durable booking attempt reserves the interval before the external insert. Stable request IDs, payload fingerprints, unique constraints, and deterministic Google event IDs make retries recoverable.
 
-Signed Retell bookings use an expiring slot and a durable prepared action bound to the tenant, call and configuration revision. Exact caller confirmation authorizes one mutation. The same call can complete multiple separately confirmed requests. See [Retell appointment setup](docs/retell-setup.md#shared-appointment-instructions).
+Signed Retell bookings use an expiring slot and a durable operation bound to the tenant, call and configuration revision. Exact caller confirmation authorizes one mutation. The same call can complete multiple separately confirmed requests. See [Retell appointment setup](docs/retell-setup.md).
 
 ```powershell
 npm run bookings:reconcile -- --business <business-id>
@@ -72,6 +72,6 @@ This command may create a missing event after rechecking availability, or save a
 
 Railway: select Node 24, install with `npm ci`, build with `npm run build`, use `npm run db:deploy` as the deployment migration command, and start with `npm start`. Set secrets as environment variables, bind the supplied `PORT`, and use `/ready` for readiness. Use the optional demo seed only in a sandbox deployment. Use a direct PostgreSQL connection or Supabase **session** pooler, never the transaction pooler for these session locks.
 
-Apply migrations before starting this version. The SMS dispatcher processes durable work on startup and every five seconds. Set `TWILIO_WEBHOOK_ORIGIN` when enabling production SMS and wire the sender’s signed inbound webhook. See [Phase 5 staging acceptance](docs/end-to-end.md#phase-5-staging-acceptance).
+Drain the previous release and stop its outbound SMS worker before applying the direct-interface migration. Set `TWILIO_WEBHOOK_ORIGIN` when enabling verification SMS and wire the sender’s signed inbound webhook. See [Retell cutover](docs/retell-setup.md#coordinated-cutover).
 
-The backend supports appointment changes, customer texts, prepared leads, the operator staff queue, and marketing controls. Dashboards, owner authentication, billing, automated provisioning, and multiple calendars per tenant remain future work. Two-account [live acceptance](docs/end-to-end.md) is tracked separately from automated checks.
+The backend supports approved business information, estimates, appointment changes, lead capture, and customer verification SMS. Dashboards, owner authentication, billing, automated provisioning, and multiple calendars per tenant remain future work. Two-account [live acceptance](docs/end-to-end.md) is tracked separately from automated checks.

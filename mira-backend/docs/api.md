@@ -25,7 +25,7 @@ Coverage uses country, region, city and postal code as applicable. Canadian prov
 
 Estimates use exact backend arithmetic. Send numeric answers as decimal strings with the caller's unit, booleans as JSON booleans, and explicitly unknown values as null. Follow the approved questions in missing_information. An estimated result includes the range, currency, tax status and assumptions. The range is preliminary and requires staff review. Pricing contexts and coverage evidence are managed inside Mira.
 
-Availability returns up to three expiring slot IDs and local display times. For updates, appointment_ref contains appointment_id, revision and authorization from the verified listing. Reconfirm after a change or interruption. Review the [exact confirmation wording](retell-agent-prompt.md) for each direct action. A confirmation_required response supplies a question to repeat. Declined actions require no tool request.
+Availability returns up to three expiring slot IDs and local display times. For updates, appointment_ref contains appointment_id, revision and authorization from the verified listing. Reconfirm after a change or interruption. A confirmation_required response supplies a question to repeat verbatim. Declined actions require no tool request. See the [Retell setup guide](retell-setup.md).
 
 Retry the same tool with the same identifier and exact arguments. A changed persisted request returns HTTP 409 IDEMPOTENCY_CONFLICT. If Calendar may have acted, the original request recovers by checking provider state. operation_pending means the outcome remains unverified. Use a new request ID for a new confirmed action. See [booking recovery](booking-recovery.md).
 
