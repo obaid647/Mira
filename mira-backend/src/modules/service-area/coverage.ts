@@ -1,4 +1,4 @@
-import type { Business, ServiceAreaRule } from '../../types/domain.js';
+import type { Business, Service, ServiceAreaRule } from '../../types/domain.js';
 
 export const normalizePlace = (value: string) => value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
 export const normalizePostal = (value: string) => value.normalize('NFKC').toUpperCase().replace(/[\s-]/g, '');
@@ -10,10 +10,6 @@ const canadianRegions = new Map([
   ['nunavut', 'nu'], ['ontario', 'on'], ['prince edward island', 'pe'], ['quebec', 'qc'],
   ['québec', 'qc'], ['saskatchewan', 'sk'], ['yukon', 'yt'],
 ]);
-
-export function areaCheckAvailable(business: Business, secret: string | undefined): boolean {
-  return !!(secret && business.publication?.serviceAreaCheck && business.publication.areas.some(area => area.supported));
-}
 
 export interface ServiceLocation {
   country: string; region?: string; city?: string; postal_code?: string;
@@ -57,7 +53,23 @@ export function evaluateCoverage(rules: readonly ServiceAreaRule[], serviceId: s
     && (!best || (compare(candidate, best) >= 0 && candidate.rule.supported !== best.rule.supported)));
   const missing_fields = [...new Set(uncertain.flatMap(candidate => candidate.missing))];
   const conflict = !!best && leading.some(candidate => candidate.rule.supported !== best.rule.supported);
-  const status = conflict || missing_fields.length ? 'ambiguous' as const : best?.rule.supported ? 'supported' as const : 'unsupported' as const;
+  const status = conflict ? 'conflict' as const : missing_fields.length ? 'missing_location' as const
+    : best?.rule.supported ? 'supported' as const : 'unsupported' as const;
   const sources = [...leading, ...uncertain].map(({ rule }) => ({ sheet: 'Service Areas' as const, area_id: rule.area_id, row: rule.sourceRow }));
   return { status, missing_fields, sources };
+}
+
+export function checkCoverage(business: Business, services: Service[], location?: ServiceLocation) {
+  const areas = business.publication?.areas;
+  if (!areas?.length || !services.length || services.some(service => !service.profile)) {
+    return { status: 'unavailable' as const, sources: [] };
+  }
+  if (!location) return { status: 'missing_location' as const, missing_fields: ['country'], sources: [] };
+  const results = services.map(service => evaluateCoverage(areas, service.profile!.externalId, location));
+  const sources = results.flatMap(result => result.sources);
+  if (results.some(result => result.status === 'conflict')) return { status: 'conflict' as const, sources };
+  if (results.some(result => result.status === 'unsupported')) return { status: 'unsupported' as const, sources };
+  const missing_fields = [...new Set(results.flatMap(result => result.missing_fields))];
+  if (missing_fields.length) return { status: 'missing_location' as const, missing_fields, sources };
+  return { status: 'supported' as const, sources };
 }

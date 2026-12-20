@@ -2,7 +2,7 @@ import { validInputValue } from '../configuration/workbook.js';
 import { invalid } from '../../utils/errors.js';
 import type { Service } from '../../types/domain.js';
 import type { Adjustment, QuoteField, Rate } from './pricing.policy.js';
-import type { CalculateEstimateInput, EstimateAssumption, FieldIssue } from './pricing.schema.js';
+import type { EstimateInputs, EstimateAssumption, FieldIssue } from './pricing.schema.js';
 
 export type PricingScope = {
   service: Service;
@@ -23,7 +23,7 @@ export function typedValue(field: QuoteField, value: string) {
   return BigInt(whole!).toString() + (digits ? '.' + digits : '');
 }
 
-export function validateInputs(scopes: PricingScope[], inputs: CalculateEstimateInput['inputs']) {
+export function validateInputs(scopes: PricingScope[], inputs: EstimateInputs) {
   const serviceInputs = new Map(inputs.map(row => [row.service_id, row.fields]));
   if (serviceInputs.size !== inputs.length || inputs.some(row => !scopes.some(scope => scope.service.id === row.service_id))) {
     throw invalid('Supply each verified service at most once using the current pricing requirements.');
@@ -43,7 +43,8 @@ export function validateInputs(scopes: PricingScope[], inputs: CalculateEstimate
     for (const field of fields) {
       const input = providedById.get(field.field_id);
       const issue = (kind: FieldIssue['issue']) => issues.push({
-        service_id: service.id, field_id: field.field_id, question: field.question, issue: kind,
+        service_id: service.id, field_id: field.field_id, question: field.question, issue: kind, unit: field.unit,
+        ...(field.allowed_values.length ? { allowed_values: field.allowed_values } : {}),
       });
       const useDefault = !input && field.approved_default !== undefined;
       const value = input ? input.value : useDefault ? typedValue(field, field.approved_default!) : undefined;

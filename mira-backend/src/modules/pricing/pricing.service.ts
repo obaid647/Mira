@@ -5,38 +5,28 @@ import type { BookingLock, Business, CallContext, Service, Store } from '../../t
 import { AppError } from '../../utils/errors.js';
 import { fingerprint } from '../../utils/identity.js';
 import { contextRequired, requirePublication } from '../configuration/configuration.policy.js';
-import { evaluateCoverage, normalizeLocation } from '../service-area/coverage.js';
-import { verifiedAreaExpiry } from '../service-area/service-area.service.js';
-import { resolveServiceRequest } from '../services/service-request.js';
-import type { ResolveServiceInput } from '../services/service-request.schema.js';
+import { checkCoverage, normalizeLocation } from '../service-area/coverage.js';
+import { resolveScope } from '../services/service-scope.js';
+import { serviceIds } from '../services/service.schema.js';
 import { currencyScale } from './decimal.js';
 import { calculatePrice } from './pricing.engine.js';
 import { typedValue, validateInputs, type PricingScope } from './pricing.inputs.js';
 import { selectRates, type PublishedPricing } from './pricing.policy.js';
 import type { PricingBinding, PricingRepository } from './pricing.repository.js';
-import { estimateAssumption, type AreaEvidence, type CalculateEstimateInput, type EstimateAssumption,
-  type estimateResponse, type requirementsResponse } from './pricing.schema.js';
+import { estimateAssumption, type CalculateEstimateInput, type EstimateAssumption,
+  type estimateResponse } from './pricing.schema.js';
 import { z } from 'zod';
 
 const lifetime = 5 * 60 * 1000;
 type PricingMetadata = ReturnType<typeof metadata>;
-type RequirementsResponse = z.output<typeof requirementsResponse>;
 type EstimateResponse = z.output<typeof estimateResponse>;
 type WorkbookSource = { sheet: string; row?: number; key?: string };
 const manual = (info: PricingMetadata, reason: string, serviceIds?: string[]) =>
   ({ ...info, status: 'manual_quote_required' as const, reason, service_ids: serviceIds });
-const stale = (info: PricingMetadata, reason: string) => ({ ...info, status: 'stale_context' as const, reason });
-const areaRequired = (info: PricingMetadata) =>
-  ({ ...info, status: 'service_area_verification_required' as const, reason: 'verify_current_service_scope_and_location' });
-
 function metadata(business: Business) {
   const { versionId, revision, pricing } = requirePublication(business);
   return { success: true as const, is_sample_data: business.isSampleData, configuration_version_id: versionId,
     publication_revision: revision, configuration_version: pricing?.label, workbook_sha256: pricing?.workbookSha256 };
-}
-
-function sameScope(left: string[], right: string[]) {
-  return left.length === right.length && [...left].sort().every((id, index) => id === right[index]);
 }
 
 function scopedPricing(pricing: PublishedPricing, services: Service[], date: string) {
@@ -89,30 +79,13 @@ function materialsAssumptions(scopes: PricingScope[]): EstimateAssumption[] {
   });
 }
 
-function coveredArea(business: Business, binding: PricingBinding, scope: Service[], evidence: AreaEvidence | undefined,
-  secret: string | undefined, now: Date) {
-  const publication = requirePublication(business);
-  if (!publication.serviceAreaCheck) return { status: 'eligible' as const, fingerprint: null, expiry: Infinity, sources: [] };
-  if (!evidence || scope.some(service => !service.profile)) return { status: 'verification_required' as const };
-  const coverage = scope.map(service => evaluateCoverage(publication.areas, service.profile!.externalId, evidence.location));
-  if (coverage.some(result => result.status === 'unsupported' || (result.status === 'ambiguous' && !result.missing_fields.length))) {
-    return { status: 'staff_review' as const };
-  }
-  if (!secret || !evidence.area_token || coverage.some(result => result.status !== 'supported')) {
-    return { status: 'verification_required' as const };
-  }
-  const expiry = verifiedAreaExpiry(evidence.area_token, secret, { businessId: business.id, callId: binding.retellCallId,
-    versionId: binding.versionId, revision: binding.publicationRevision, serviceIds: scope.map(service => service.id), location: evidence.location }, now);
-  if (!expiry) return { status: 'verification_required' as const };
-  const location = pricingAreaFingerprint(secret,business.id,binding.retellCallId,evidence.location);
-  return { status: 'eligible' as const, fingerprint: location, expiry, sources: coverage.flatMap(result => result.sources) };
-}
-
-function canonicalRequest(args: CalculateEstimateInput) {
-  const inputs = args.inputs.map(service => ({ service_id: service.service_id,
-    fields: [...service.fields].sort((a, b) => a.field_id.localeCompare(b.field_id)),
-  })).sort((a, b) => a.service_id.localeCompare(b.service_id));
-  return { inputs, fingerprint: fingerprint({ context: args.pricing_context_id, inputs }) };
+export function estimateQuestions(business: Business, service: Service, now: Date) {
+  const pricing = business.publication?.pricing;
+  if (!pricing?.enabled || pricing.verificationRequired || !service.profile?.estimatesEnabled
+    || service.profile.manualQuoteRequired) return [];
+  const date = DateTime.fromJSDate(now, { zone: business.timezone }).toISODate()!;
+  return scopedPricing(pricing, [service], date)?.[0]?.fields.filter(field => field.collect && field.approved_default === undefined)
+    .map(field => ({ field_id: field.field_id, question: field.question, unit: field.unit, allowed_values: field.allowed_values })) ?? [];
 }
 
 export class PricingService {
@@ -137,106 +110,71 @@ export class PricingService {
     }
   }
 
-  async resolveEstimateRequest(business: Business, call: CallContext, args: ResolveServiceInput) {
-    const binding = this.binding(business, call);
-    const info = metadata(business);
-    const pricing = business.publication?.pricing;
-    return this.withLock(business.id, async held => {
-      const catalogue = await this.store.services(business.id, binding.versionId);
-      const now = this.now();
-      const { result, services } = resolveServiceRequest(business, call, args, catalogue, this.areaSecret, now);
-      const finish = (pricing: RequirementsResponse) => ({ ...result, pricing });
-      if (result.status === 'unavailable' || !pricing) {
-        return finish({ ...info, status: 'configuration_unavailable', reason: 'pricing_configuration_unavailable' });
-      }
-      if (result.status === 'ambiguous') return finish({ ...info, status: 'ambiguous_service', reason: 'clarify_service_scope' });
-      if (result.status !== 'supported') return finish({ ...info, status: 'unsupported_service', reason: 'verify_complete_service_scope' });
-      const ids = services.map(service => service.id).sort();
-      const disabled = services.filter(service => service.profile?.estimatesEnabled === false).map(service => service.id);
-      if (!pricing.enabled || disabled.length) return finish({ ...info, status: 'estimates_disabled', reason: 'estimates_disabled',
-        service_ids: pricing.enabled ? disabled : ids });
-      const manualIds = services.filter(service => service.profile?.manualQuoteRequired).map(service => service.id);
-      if (manualIds.length) return finish(manual(info, 'staff_assessment_required', manualIds));
-      if (pricing.verificationRequired) return finish(manual(info, 'customer_verification_requires_staff', ids));
-      if (!pricing.policy || !pricing.workbookSha256) {
-        return finish({ ...info, status: 'pricing_configuration_conflict', reason: 'missing_approved_pricing_policy' });
-      }
-      const local = DateTime.fromJSDate(now, { zone: business.timezone });
-      const date = local.toISODate()!;
-      const scopes = scopedPricing(pricing, services, date);
-      if (!scopes) return finish({ ...info, status: 'pricing_configuration_conflict', reason: 'missing_or_conflicting_rates_or_inputs' });
-      const area = coveredArea(business, binding, services, result.coverage?.service_area ?? (args.location && { location: args.location }), this.areaSecret, now);
-      if (area.status === 'staff_review') return finish(manual(info, 'service_area_requires_staff_assessment', ids));
-      if (area.status === 'verification_required') return finish(areaRequired(info));
-      return this.repository.transaction(binding, async session => {
-        const expiresAt = new Date(Math.min(now.getTime() + lifetime, local.plus({ days: 1 }).startOf('day').toMillis(), area.expiry));
-        const context = await session.createContext({ pricingDate: date, areaFingerprint: area.fingerprint, expiresAt, createdAt: now }, ids);
-        held();
-        return finish({ ...info, status: 'requirements_available', pricing_context_id: context.id, expires_at: expiresAt.toISOString(),
-          sources: sourceRows(scopes, area.sources), services: scopes.map(({ service, fields }) => ({
-            service_id: service.id, name: service.name, fields: fields.map(field => ({
-              field_id: field.field_id, label: field.label, question: field.question, data_type: field.input_type,
-              required: field.collect, integer_only: field.input_type === 'integer', unit: field.unit,
-              min: field.validation_min, max: field.validation_max, allowed_values: field.allowed_values,
-              approved_default: field.approved_default === undefined ? undefined : typedValue(field, field.approved_default),
-            })),
-          })),
-        });
-      });
-    });
-  }
-
   async estimate(business: Business, call: CallContext, args: CalculateEstimateInput): Promise<EstimateResponse> {
     const binding = this.binding(business, call);
     const info = metadata(business);
     const pricing = business.publication?.pricing;
-    const ids = [...args.service_ids].sort();
+    const location = args.location && normalizeLocation(args.location);
+    const identity = fingerprint({
+      service_ids: args.service_ids && [...args.service_ids].sort(), service_query: args.service_query, location,
+      inputs: args.inputs.map(row => ({ ...row, fields: [...row.fields].sort((a, b) => a.field_id.localeCompare(b.field_id)) }))
+        .sort((a, b) => (a.service_id ?? '').localeCompare(b.service_id ?? '')),
+    });
     return this.withLock(business.id, async held => {
       const catalogue = await this.store.services(business.id, binding.versionId);
       return this.repository.transaction(binding, async session => {
-        const context = await session.getContext(args.pricing_context_id);
-        const now = this.now();
-        const date = DateTime.fromJSDate(now, { zone: business.timezone }).toISODate();
-        if (!context || context.versionId !== binding.versionId || context.publicationRevision !== binding.publicationRevision
-          || context.expiresAt <= now || context.pricingDate !== date) return stale(info, 'refresh_pricing_requirements');
-        if (!sameScope(context.services.map(service => service.serviceId), ids)) return stale(info, 'service_scope_changed');
-        const services = catalogue.filter(service => ids.includes(service.id));
-        if (services.length !== ids.length || !pricing?.enabled || !pricing.policy || !pricing.workbookSha256
-          || pricing.verificationRequired || services.some(service => service.profile?.manualQuoteRequired || service.profile?.estimatesEnabled === false)) {
-          return manual(info, 'pricing_or_eligibility_unavailable', ids);
-        }
-        const area = coveredArea(business, binding, services, args.service_area, this.areaSecret, now);
-        if (area.status === 'staff_review') return manual(info, 'service_area_requires_staff_assessment', ids);
-        if (area.status === 'verification_required') return areaRequired(info);
-        if (area.fingerprint !== context.areaFingerprint) return stale(info, 'service_location_changed');
-        const scopes = scopedPricing(pricing, services, context.pricingDate);
-        if (!scopes) return manual(info, 'missing_or_conflicting_rates_or_inputs', ids);
-        const canonical = canonicalRequest(args);
         const existing = await session.getEstimate(args.estimate_request_id);
-        if (existing && existing.fingerprint !== canonical.fingerprint) {
-          throw new AppError('IDEMPOTENCY_CONFLICT', 'Use a new estimate request identifier for changed inputs or scope.', 409);
-        }
         if (existing) {
+          if (existing.fingerprint !== identity) throw new AppError('IDEMPOTENCY_CONFLICT', 'Use a new estimate request ID for changed details.', 409);
           held();
-          return this.response(info, existing);
+          const sources = z.object({ configuration_version: z.string(), workbook_sha256: z.string() }).parse(existing.sources);
+          return this.response({ ...info, ...sources, configuration_version_id: existing.versionId,
+            publication_revision: existing.publicationRevision }, existing, existing.context.services.map(service => service.serviceId));
         }
-        const validated = validateInputs(scopes, args.inputs);
+        const { match, services } = resolveScope(catalogue, args);
+        const parsed = serviceIds.safeParse(services.map(service => service.id));
+        if (match.status !== 'supported' || !parsed.success) {
+          return { ...info, ...match, status: 'clarify_service' };
+        }
+        const ids = parsed.data.sort();
+        if (!pricing?.enabled || services.some(service => service.profile?.estimatesEnabled === false)) {
+          return { ...info, status: 'estimates_disabled', reason: 'estimates_disabled', service_ids: ids };
+        }
+        if (!pricing.policy || !pricing.workbookSha256 || pricing.verificationRequired
+          || services.some(service => service.profile?.manualQuoteRequired)) return manual(info, 'staff_assessment_required', ids);
+        const now = this.now();
+        const local = DateTime.fromJSDate(now, { zone: business.timezone });
+        const date = local.toISODate()!;
+        const area = business.publication?.serviceAreaCheck ? checkCoverage(business, services, location) : undefined;
+        if (area?.status === 'missing_location') return { ...info, status: 'missing_location', missing_fields: area.missing_fields };
+        if (area?.status === 'conflict') return { ...info, status: 'coverage_conflict', reason: 'conflicting_coverage_rules' };
+        if (area?.status === 'unsupported') return { ...info, status: 'unsupported_location', reason: 'outside_service_area' };
+        if (area?.status === 'unavailable' || (area && !this.areaSecret)) return manual(info, 'coverage_unavailable', ids);
+        const areaFingerprint = area && location ? pricingAreaFingerprint(this.areaSecret!, business.id, call.callId, location) : null;
+        const scopes = scopedPricing(pricing, services, date);
+        if (!scopes) return manual(info, 'missing_or_conflicting_rates_or_inputs', ids);
+        const inputs = args.inputs.map(row => ({ ...row, service_id: row.service_id ?? (ids.length === 1 ? ids[0]! : '') }));
+        const validated = validateInputs(scopes, inputs);
         if (validated.manual.length) return manual(info, 'inputs_require_staff_assessment', validated.manual);
         if (validated.issues.length) return { ...info, status: 'missing_information', fields: validated.issues };
         const calculated = calculatePrice(pricing.policy, scopes, validated.resolved);
         if (!calculated) return manual(info, 'calculation_requires_staff_assessment', ids);
         const assumptions = [...validated.assumptions, ...materialsAssumptions(scopes)];
+        const sources = sourceRows(scopes, area?.sources ?? []);
+        const expiresAt = new Date(Math.min(+now + lifetime, local.plus({ days: 1 }).startOf('day').toMillis()));
         const json = (value: object) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+        held();
+        const context = await session.createContext({ pricingDate: date, areaFingerprint, expiresAt, createdAt: now }, ids);
         const estimate = await session.createEstimate({
-          contextId: context.id, requestId: args.estimate_request_id, fingerprint: canonical.fingerprint, createdAt: now,
-          rawInputs: json(canonical.inputs), resolvedInputs: json(validated.resolved), assumptions: json(assumptions),
-          sources: json({ workbook_sha256: pricing.workbookSha256, configuration_version: pricing.label, rows: sourceRows(scopes, area.sources) }),
-          policy: json({ ...pricing.policy, pricing_date: context.pricingDate, calculation_version: 1, audit: calculated.audit }),
+          contextId: context.id, requestId: args.estimate_request_id, fingerprint: identity, createdAt: now,
+          rawInputs: json(inputs), resolvedInputs: json(validated.resolved), assumptions: json(assumptions),
+          sources: json({ workbook_sha256: pricing.workbookSha256, configuration_version: pricing.label, rows: sources }),
+          policy: json({ ...pricing.policy, pricing_date: date, calculation_version: 1, audit: calculated.audit }),
           currency: pricing.policy.currency, taxStatus: pricing.policy.estimate_tax_policy,
           ...calculated.amounts,
         }, calculated.lines);
         held();
-        return this.response(info, estimate);
+        return this.response(info, estimate, ids);
       });
     });
   }
@@ -244,9 +182,9 @@ export class PricingService {
   private response(info: PricingMetadata, estimate: {
     id: string; currency: string; totalLow: { toFixed(scale: number): string }; totalHigh: { toFixed(scale: number): string };
     assumptions: unknown; taxStatus: string;
-  }): EstimateResponse {
+  }, service_ids: string[]): EstimateResponse {
     const scale = currencyScale(estimate.currency);
-    return { ...info, status: 'estimated', estimate_id: estimate.id, currency: estimate.currency,
+    return { ...info, status: 'estimated', estimate_id: estimate.id, service_ids, currency: estimate.currency,
       tax_status: z.enum(['included', 'excluded']).parse(estimate.taxStatus), total_low: estimate.totalLow.toFixed(scale), total_high: estimate.totalHigh.toFixed(scale),
       assumptions: z.array(estimateAssumption).parse(estimate.assumptions), non_binding: true, requires_staff_review: true };
   }

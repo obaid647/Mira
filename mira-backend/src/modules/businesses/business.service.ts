@@ -3,10 +3,15 @@ import type { Business, Store } from '../../types/domain.js';
 import { AppError } from '../../utils/errors.js';
 import { businessConfigSchema } from './business.schema.js';
 import { publicationMetadata, requirePublication } from '../configuration/configuration.policy.js';
-import { areaCheckAvailable } from '../service-area/coverage.js';
+import { checkCoverage, normalizeLocation } from '../service-area/coverage.js';
 import { estimatesAvailable } from '../pricing/pricing.policy.js';
+import { estimateQuestions } from '../pricing/pricing.service.js';
+import { resolveScope, type ServiceSelection } from '../services/service-scope.js';
+import { serviceDetails, type serviceDetailFields } from '../services/service.service.js';
+import type { ServiceLocation } from '../service-area/coverage.js';
+import { searchBusinessKnowledge, type KnowledgeGap } from '../knowledge/knowledge.service.js';
 
-export const businessFacts = ['hours', 'public_contact', 'marketing_email', 'timezone', 'appointment_types', 'coverage_summary'] as const;
+export const businessFacts = ['hours', 'public_contact', 'timezone', 'appointment_types', 'coverage_summary'] as const;
 export type BusinessFact = typeof businessFacts[number];
 
 function contact(b: Business) {
@@ -19,32 +24,40 @@ export async function requireBusiness(store: Store, id: string): Promise<Busines
   return business;
 }
 export async function businessInformation(store: Store, b: Business, now: () => Date, areaSecret?: string, pricingInstalled = false,
-  smsEnabled = false, testedTransfer = false, customerVerification = false) {
+  customerVerification = false) {
   const publication = requirePublication(b);
   const localTime = DateTime.fromJSDate(now(), { zone: b.timezone });
-  const areaAvailable = areaCheckAvailable(b, areaSecret);
+  const areaAvailable = publication.serviceAreaCheck && publication.areas.length > 0;
   const [services, knowledgeSearch] = await Promise.all([
-    (publication.appointmentTypes.length && b.calendarId) || (publication.directBooking && b.calendarId) || (pricingInstalled && publication.pricing?.enabled)
-      ? store.services(b.id, publication.versionId) : [],
+    store.services(b.id, publication.versionId),
     store.hasKnowledge(b.id, publication.versionId),
   ]);
   const bookableTypes=publication.appointmentTypes.filter(t=>b.calendarId && t.ai_bookable && t.staff_review_required===false
     && (!t.calendar_ref || t.calendar_ref===b.calendarId) && (t.purpose!=='direct'||publication.directBooking)
     && services.some(s=>s.active && s.profile?.appointmentTypeIds?.includes(t.appointment_type_id)));
   const publicContact = contact(b);
-  const communications = publication.communications;
-  return { ...publicationMetadata(b), name: b.name, ...publicContact, marketing_email: null,
-    staff_term: communications?.staffFollowUp ? communications.staffTerm ?? 'staff' : null,
-    timezone: b.timezone, operating_hours: b.operatingHours, service_area: b.serviceArea,
+  const catalogue = services.filter(service => service.active);
+  const listed: { service_id: string; name: string; estimate_questions?: ReturnType<typeof estimateQuestions> }[] = [];
+  let remaining = 8_000;
+  for (const service of catalogue) {
+    const estimate_questions = pricingInstalled ? estimateQuestions(b, service, localTime.toJSDate()) : [];
+    const summary = { service_id: service.id, name: service.name, ...(estimate_questions.length ? { estimate_questions } : {}) };
+    const bytes = Buffer.byteLength(JSON.stringify(summary)) + 1;
+    if (listed.length >= 25 || bytes > remaining) break;
+    listed.push(summary);
+    remaining -= bytes;
+  }
+  return { ...publicationMetadata(b), name: b.name, ...publicContact,
+    timezone: b.timezone, operating_hours: b.operatingHours, services: listed,
+    service_count: catalogue.length, services_truncated: listed.length < catalogue.length,
     capabilities: {
-      appointment_booking: bookableTypes.length>0,
-      direct_booking: bookableTypes.some(t=>t.purpose==='direct'),
+      appointment_booking: bookableTypes.length > 0,
+      direct_booking: bookableTypes.some(t => t.purpose === 'direct'),
       lead_capture: publication.leadCapture,
-      estimates: pricingInstalled && estimatesAvailable(b, services, localTime.toISODate()!, areaAvailable),
-      knowledge_search: knowledgeSearch, customer_verification: customerVerification, transfer: testedTransfer,
-      sms_updates: smsEnabled && communications?.smsUpdates === true, reminders: smsEnabled && communications?.reminders === true,
-      staff_followup: communications?.staffFollowUp === true, marketing_redirection: communications?.marketingRedirection === true,
-      service_area_check: areaAvailable,
+      estimates: pricingInstalled && estimatesAvailable(b, services, localTime.toISODate()!, areaAvailable && !!areaSecret),
+      knowledge_search: knowledgeSearch, customer_verification: customerVerification,
+      verification_required: publication.verificationRequired,
+      service_area_check: publication.serviceAreaCheck,
     },
     current_local_time: localTime.toISO(),
     sources: [{ sheet: 'Business Info', key: 'business_name' }, { sheet: 'Business Info', key: 'timezone' },
@@ -60,15 +73,13 @@ function contactSources(values: ReturnType<typeof contact>) {
     ...(values.email ? ['public_email'] : [])]);
 }
 
-export function businessFact(b: Business, fact: BusinessFact, confirmedSolicitor = false) {
+export function businessFact(b: Business, fact: BusinessFact) {
   const publication = requirePublication(b);
   const publicContact = contact(b);
-  const marketingEmail = confirmedSolicitor && publication.communications?.marketingRedirection ? publication.marketingEmail : undefined;
   const facts = {
     hours: { value: Object.keys(b.operatingHours).length ? b.operatingHours : null,
       sources: sheetSource('Business Hours', Object.keys(b.operatingHours).length) },
     public_contact: { value: Object.values(publicContact).some(Boolean) ? publicContact : null, sources: contactSources(publicContact) },
-    marketing_email: { value: marketingEmail ?? null, sources: businessInfoKeys(marketingEmail ? ['marketing_email'] : []) },
     timezone: { value: b.timezone, sources: businessInfoKeys(['timezone']) },
     appointment_types: { value: publication.appointmentTypes.length ? publication.appointmentTypes.map(type => ({
       appointment_type_id: type.appointment_type_id, name: type.name, purpose: type.purpose, location: type.location,
@@ -78,4 +89,50 @@ export function businessFact(b: Business, fact: BusinessFact, confirmedSolicitor
     coverage_summary: { value: b.serviceArea.length ? b.serviceArea : null, sources: sheetSource('Service Areas', b.serviceArea.length) },
   };
   return { ...publicationMetadata(b), fact, status: facts[fact].value === null ? 'missing' : 'verified', ...facts[fact] };
+}
+
+type InformationRequest = ServiceSelection & {
+  fact?: BusinessFact; question?: string; detail_field?: typeof serviceDetailFields[number] | 'all'; location?: ServiceLocation;
+};
+
+export async function businessDetails(store: Store, business: Business, args: InformationRequest, now: Date) {
+  const gaps: KnowledgeGap[] = [];
+  if (args.fact) {
+    const result = businessFact(business, args.fact);
+    if (result.status === 'missing') gaps.push({ reason: 'missing', question_summary: args.fact });
+    return { result, gaps };
+  }
+  const version = requirePublication(business);
+  const selection = args.service_query || args.service_ids
+    ? resolveScope(await store.services(business.id, version.versionId), args) : undefined;
+  if (selection && selection.match.status !== 'supported') {
+    for (const unresolved of selection.match.unresolved) {
+      if (unresolved.reason !== 'ambiguous') gaps.push({ reason: 'unsupported', question_summary: unresolved.query });
+    }
+    return { result: { ...publicationMetadata(business), ...selection.match }, gaps };
+  }
+  const services = selection?.services ?? [];
+  const answer = args.question ? await searchBusinessKnowledge(store, business, args.question, services.map(service => service.id)) : undefined;
+  if (answer?.status === 'unavailable') gaps.push({ reason: 'unavailable', question_summary: args.question! });
+  for (const item of answer?.results ?? []) {
+    if (item.status !== 'verified') gaps.push({ reason: item.status, service_id: item.service_id ?? undefined, question_summary: args.question! });
+  }
+  const coverage = args.location ? checkCoverage(business, services, normalizeLocation(args.location)) : undefined;
+  if (answer && !args.location && !args.detail_field) return { result: answer, gaps };
+  const details = services.length && (args.detail_field || (!args.question && !args.location))
+    ? serviceDetails(services, args.detail_field === 'all' ? undefined : args.detail_field) : undefined;
+  if (args.detail_field) {
+    for (const detail of details?.results ?? []) {
+      if (detail.facts.some(fact => fact.value === null)) {
+        gaps.push({ reason: 'missing', service_id: detail.service_id, question_summary: 'Approved service ' + args.detail_field });
+      }
+    }
+  }
+  return {
+    result: { ...publicationMetadata(business), ...selection?.match, coverage, knowledge: answer, details,
+      estimate_questions: services.filter(() => !args.question && !args.location)
+        .map(service => ({ service_id: service.id, fields: estimateQuestions(business, service, now) })),
+    },
+    gaps,
+  };
 }

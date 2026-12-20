@@ -54,15 +54,10 @@ class PricingSession {
     return context;
   }
 
-  getContext(id: string) {
-    const { businessId, callLogId } = this.binding;
-    return this.tx.pricingContext.findFirst({ where: { id, businessId, callLogId }, include: scopeServices });
-  }
-
   getEstimate(requestId: string) {
     const { businessId, callLogId } = this.binding;
     return this.tx.estimate.findUnique({ where: { businessId_callLogId_requestId: { businessId, callLogId, requestId } },
-      select: estimateResult });
+      select: { ...estimateResult, versionId: true, publicationRevision: true, sources: true, context: { select: scopeServices } } });
   }
 
   async createEstimate(data: EstimateInput, lines: LineInput[]) {
