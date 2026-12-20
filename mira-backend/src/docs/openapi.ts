@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { outcome } from '../modules/appointments/workflow.schema.js';
+import { accessOutcome, availabilityOutcome, writeOutcome } from '../modules/appointments/workflow.schema.js';
 import { appointmentVerificationPath } from '../modules/appointments/verification.js';
 import { appointmentVerificationConfirmation } from '../modules/appointments/verification.routes.js';
 import { retellContract } from '../integrations/retell/appointment-contract.js';
@@ -75,7 +75,7 @@ export function createOpenApiDocument(now: Date) {
   const toolErrors = {
     ...errors,
     '404': jsonResponse('Error', 'BUSINESS_NOT_FOUND or SERVICE_NOT_FOUND.'),
-    '409': jsonResponse('Error', 'BUSINESS_CONTEXT_REQUIRED or CAPABILITY_UNAVAILABLE. Scheduling or idempotency conflicts can also return 409.'),
+    '409': jsonResponse('Error', 'BUSINESS_CONTEXT_REQUIRED, CAPABILITY_UNAVAILABLE, or IDEMPOTENCY_CONFLICT.'),
     '503': jsonResponse('Error', 'Business configuration, pricing or calendar is unavailable, or booking reconciliation is required.'),
   };
   const callExample = { call_id: 'REPLACE_WITH_CALL_ID', agent_id: 'REPLACE_WITH_AGENT_ID', call_type: 'web_call' };
@@ -86,7 +86,7 @@ export function createOpenApiDocument(now: Date) {
         name: { const: name }, call: ref('RetellCall'), args: ref(schema),
       } }, example: { name, call: callExample, args },
     } } },
-    responses: { '200': jsonResponse(response, 'Request completed successfully.'), ...toolErrors },
+    responses: { '200': jsonResponse(response, 'Business outcome. Use the returned status to determine whether the action succeeded.'), ...toolErrors },
   });
   return {
     openapi: '3.1.0',
@@ -94,7 +94,7 @@ export function createOpenApiDocument(now: Date) {
       title: 'Mira API', version: '0.6.0',
       description: [
         'Retell functions require a tenant tools key and a fresh Retell signature over the exact request body. The backend resolves the tenant from the signed agent and called number. Start with get_business_information.',
-        'Use the published service IDs or one service query. Obtain signed caller confirmation immediately before a direct write.',
+        'Use the published service IDs or one service query. Submit an ordinary write once the caller’s intent and the required details are clear.',
         'Retry an estimate or write with the same request identifier and identical arguments. SMS is used only for customer verification.',
       ].join('\n\n'),
     },
@@ -138,8 +138,12 @@ export function createOpenApiDocument(now: Date) {
       },
       ...Object.entries(retellContract).reduce<Record<string, unknown>>((paths, [key, spec]) => {
         const name = key as RetellFunction;
-        const response = name === 'get_business_information' ? 'BusinessInformation'
-          : name === 'calculate_estimate' ? 'Estimate' : 'AppointmentOutcome';
+        const response = {
+          get_business_information: 'BusinessInformation', calculate_estimate: 'Estimate',
+          check_availability: 'AvailabilityOutcome', access_appointments: 'AppointmentAccessOutcome',
+          create_appointment: 'WriteOutcome', reschedule_appointment: 'WriteOutcome',
+          cancel_appointment: 'WriteOutcome', create_lead: 'WriteOutcome',
+        }[name];
         paths['/api/retell/' + name.replaceAll('_', '-')] = {
           post: functionOperation(name, name.replaceAll('_', ' '), name + 'Input', response, spec.example, spec.description),
         };
@@ -176,7 +180,9 @@ export function createOpenApiDocument(now: Date) {
         ...managementSchemas,
         ...Object.fromEntries(Object.entries(retellArguments).map(([name, schema]) => [name + 'Input', inputSchema(schema)])),
         Estimate: inputSchema(estimateResponse),
-        AppointmentOutcome: inputSchema(outcome),
+        AvailabilityOutcome: inputSchema(availabilityOutcome),
+        AppointmentAccessOutcome: inputSchema(accessOutcome),
+        WriteOutcome: inputSchema(writeOutcome),
         RetellCall: inputSchema(callSchema), WebhookInput: inputSchema(webhookPayloadSchema),
         Health: inputSchema(z.object({ success, status: z.literal('ok') })),
         Ready: inputSchema(z.object({ success, status: z.literal('ready') })),

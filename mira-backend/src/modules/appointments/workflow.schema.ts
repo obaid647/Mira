@@ -75,14 +75,13 @@ export const slotScope = z.strictObject({
 });
 const dateTime = z.iso.datetime({ offset: true });
 const serviceChoice = z.object({ service_id: z.string(), name: z.string() });
-export const outcome = z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.enum(['verification_required', 'invalid_verification', 'stale_slot', 'policy_restriction', 'staff_review_required',
-      'provider_unavailable', 'operation_pending', 'booking_conflict', 'stale_action', 'missing_information', 'unsupported_location', 'coverage_conflict']),
-    reason: z.string().optional(),
-  }),
+const unavailableOutcome = z.strictObject({
+  status: z.enum(['verification_required', 'invalid_verification', 'stale_slot', 'policy_restriction', 'staff_review_required',
+    'provider_unavailable', 'operation_pending', 'booking_conflict', 'stale_action', 'missing_information', 'unsupported_location', 'coverage_conflict']),
+  reason: z.string().optional(),
+});
+const availabilityOutcomes = [
   z.strictObject({ status: z.literal('missing_location'), missing_fields: z.array(z.string()).min(1) }),
-  z.strictObject({ status: z.literal('confirmation_required'), question: z.string() }),
   z.strictObject({
     status: z.literal('clarify_service'), matches: z.array(serviceChoice),
     candidates: z.array(serviceChoice.extend({ offered: z.boolean() })),
@@ -99,10 +98,15 @@ export const outcome = z.discriminatedUnion('status', [
     fee_policy: z.string().optional(),
     available_slots: z.array(z.strictObject({ start: dateTime, end: dateTime, slot_id: id, spoken_time: z.string() })).max(3),
   }),
+] as const;
+const writeOutcomes = [
   z.strictObject({ status: z.enum(['confirmed', 'rescheduled', 'cancelled']), appointment_id: id, revision }),
+  z.strictObject({ status: z.literal('lead_recorded'), lead_id: id }),
+] as const;
+const accessOutcomes = [
+  z.strictObject({ status: z.literal('confirmation_required'), question: z.string() }),
   z.strictObject({ status: z.literal('verification_started'), challenge_id: id }),
   z.strictObject({ status: z.literal('verified'), authorization: id, expires_at: dateTime }),
-  z.strictObject({ status: z.literal('lead_recorded'), lead_id: id }),
   z.strictObject({
     status: z.literal('appointments'), authorization: id, expires_at: dateTime,
     appointments: z.array(z.strictObject({
@@ -112,5 +116,9 @@ export const outcome = z.discriminatedUnion('status', [
     })),
     next_cursor: id.nullable(),
   }),
-]);
+] as const;
+export const availabilityOutcome = z.discriminatedUnion('status', [unavailableOutcome, ...availabilityOutcomes]);
+export const writeOutcome = z.discriminatedUnion('status', [unavailableOutcome, ...writeOutcomes]);
+export const accessOutcome = z.discriminatedUnion('status', [unavailableOutcome, ...accessOutcomes]);
+export const outcome = z.discriminatedUnion('status', [unavailableOutcome, ...availabilityOutcomes, ...writeOutcomes, ...accessOutcomes]);
 export type Outcome = z.output<typeof outcome>;

@@ -154,6 +154,7 @@ describe('Interactive API documentation', () => {
       const { properties, required, additionalProperties } = spec.components.schemas[input];
       const definition = JSON.parse(await readFile(new URL('../docs/retell-functions/' + name + '.json', import.meta.url), 'utf8'));
       expect(definition.type, name).toBe('object');
+      expect(definition.description, name).toBe(operation.description);
       expect(definition.required, name).toEqual(required);
       expect(definition.additionalProperties, name).toEqual(additionalProperties);
       const parameters = Object.fromEntries(Object.entries(definition.properties).map(([key, property]) => {
@@ -162,6 +163,18 @@ describe('Interactive API documentation', () => {
       }));
       const expected = properties;
       expect(parameters, name).toEqual(expected);
+    }
+  });
+
+  it('documents confirmation_required only for private appointment access', async () => {
+    const { app } = setup();
+    const { body: spec } = await request(app).get('/openapi.json');
+    for (const name of ['check_availability', 'access_appointments', 'create_appointment',
+      'reschedule_appointment', 'cancel_appointment', 'create_lead']) {
+      const response = spec.paths['/api/retell/' + name.replaceAll('_', '-')].post.responses['200'];
+      const schemaName = response.content['application/json'].schema.$ref.split('/').at(-1);
+      expect(JSON.stringify(spec.components.schemas[schemaName]).includes('confirmation_required'), name)
+        .toBe(name === 'access_appointments');
     }
   });
 
