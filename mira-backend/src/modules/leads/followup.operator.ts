@@ -6,7 +6,6 @@ import type { BookingLock, Store } from '../../types/domain.js';
 import { authenticate } from '../../middleware/auth.js';
 import { AppError } from '../../utils/errors.js';
 import { identifier } from '../businesses/operator.schema.js';
-import { queuedSms } from '../notifications/appointment-notifications.js';
 
 const states = ['PENDING', 'ACKNOWLEDGED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const;
 const moves: Record<FollowUpState, FollowUpState[]> = {
@@ -56,10 +55,6 @@ export function followUpOperatorRoutes(env: Env, store: Store, db: PrismaClient,
       assertHeld();
       await tx.staffFollowUp.update({ where: { id }, data: { status, updatedAt: now() } });
       await tx.followUpHistory.create({ data: { businessId: business_id, followUpId: id, status, actor: 'operator', createdAt: now() } });
-      if (status === 'CANCELLED' || status === 'COMPLETED') await tx.smsNotification.updateMany({
-        where: { businessId: business_id, followUpId: id, state: { in: [...queuedSms] }, dispatchStartedAt: null },
-        data: { state: 'INVALIDATED', completedAt: now(), errorCode: 'FOLLOWUP_CLOSED' },
-      });
       return status;
     }));
     res.json({ id, status: next });

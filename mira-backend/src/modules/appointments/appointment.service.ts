@@ -9,7 +9,6 @@ import { requireBusiness } from '../businesses/business.service.js';
 import { requireService, type BookableService } from '../services/service.service.js';
 import { requireCurrentConfiguration } from '../configuration/configuration.policy.js';
 import { occupied, overlaps, reserved, validateSlot } from './availability.service.js';
-import type { BookingNotifications } from '../notifications/notification.service.js';
 
 const recoveryError = () => new AppError('BOOKING_RECONCILIATION_REQUIRED', 'I cannot confirm that booking yet. Please leave a message for follow-up.', 503);
 export function bookingLocationMatches(event: CalendarEvent, attempt: Attempt): boolean {
@@ -18,11 +17,7 @@ export function bookingLocationMatches(event: CalendarEvent, attempt: Attempt): 
 }
 
 export class AppointmentService {
-  constructor(private store: Store, private calendar: Calendar, private lock: BookingLock, private now: () => Date, private notifications?: BookingNotifications) {}
-  private wakeNotifications() {
-    // Notification work must never change a successful booking result.
-    try { this.notifications?.wake(); } catch { /* The durable pending row is picked up by the next scan. */ }
-  }
+  constructor(private store: Store, private calendar: Calendar, private lock: BookingLock, private now: () => Date) {}
   private confirmation(a: Appointment, b: Business) {
     return { success: true, appointment_id: a.id, booking_request_id: a.bookingRequestId, status: 'confirmed', appointment_start: DateTime.fromJSDate(a.startTime, { zone: b.timezone }).toISO(),
       message: 'Appointment successfully created.', is_sample_data: b.isSampleData };
@@ -60,9 +55,7 @@ export class AppointmentService {
     return { ...input, booking_request_id: prefix + (counter + 1) };
   }
   async create(input: BookingInput | CallBookingInput, context?: CallContext) {
-    const result = await this.createBooking(input, context);
-    this.wakeNotifications();
-    return result;
+    return this.createBooking(input, context);
   }
   private async createBooking(input: BookingInput | CallBookingInput, context?: CallContext) {
     return this.lock.withBusinessLock(input.business_id, async (_assertHeld, calendarLock) => this.createForBusiness(input, context, calendarLock));
@@ -193,6 +186,5 @@ export class AppointmentService {
         await this.execute({ ...b, ...service.bookingPolicy }, service, current, assertHeld);
       });
     });
-    this.wakeNotifications();
   }
 }

@@ -5,7 +5,6 @@ import { frozenPayload } from './workflow.schema.js';
 import { bookingSchema } from './appointment.schema.js';
 import { upsertCustomer } from '../customers/customer.repository.js';
 import { ensureCall } from '../calls/call.repository.js';
-import { queueAppointmentSms } from '../notifications/appointment-notifications.js';
 type Row = Awaited<ReturnType<PrismaClient['bookingAttempt']['findUnique']>>;
 const storedBooking = z.object({
   ...bookingSchema.shape,
@@ -31,7 +30,7 @@ export class AppointmentRepository {
   async mark(bookingRequestId: string, businessId: string, state: Attempt['state'], failureCode?: string) {
     await this.db.bookingAttempt.update({ where: { businessId_bookingRequestId: { businessId, bookingRequestId } }, data: { state, failureCode: failureCode ?? null } });
   }
-  async confirm(a: Attempt, providerETag?: string, now = new Date()) {
+  async confirm(a: Attempt, providerETag?: string) {
     return this.db.$transaction(async tx => {
       const existing = await tx.appointment.findUnique({ where: { bookingRequestId_businessId: { bookingRequestId: a.bookingRequestId, businessId: a.businessId } } });
       if (existing) return existing;
@@ -51,8 +50,7 @@ export class AppointmentRepository {
         await tx.appointmentAction.update({where:{id:action.id},data:{state:'COMPLETED',appointmentId:appointment.id,outcome}});
         await tx.appointmentChange.create({data:{businessId:a.businessId,appointmentId:appointment.id,actionId:action.id,revision:1,
           after:{status:appointment.status,start:a.startTime.toISOString(),end:a.endTime.toISOString()},providerOutcome:'confirmed',
-          notificationIntent:'appointment_booked'}});
-        await queueAppointmentSms(tx, appointment, 'booking-confirmation', a.retellCallId, action.id, now, payload.smsGranted, action.createdAt);
+          notificationIntent:'none'}});
       }
       await tx.bookingAttempt.update({ where: { businessId_bookingRequestId: { bookingRequestId: a.bookingRequestId, businessId: a.businessId } }, data: { state: 'CONFIRMED', failureCode: null } });
       if (a.retellCallId) await tx.callLog.updateMany({ where: { businessId: a.businessId, retellCallId: a.retellCallId }, data: { customerId: a.customerId, appointmentId: appointment.id } });
