@@ -44,6 +44,23 @@ export async function verifyAppointmentUpgrade(pool: Pool, source: string, tenan
     expect((await client.query('SELECT state,"twilioSid" FROM "SmsNotification" ORDER BY id')).rows).toEqual([
       { state: 'ACCEPTED', twilioSid: 'SM-old' }, { state: 'INVALIDATED', twilioSid: null },
     ]);
+    await client.query(
+      'INSERT INTO "SmsNotification"(id,"appointmentId","businessId","eventKey",recipient,body,state,"dispatchStartedAt") '
+      + 'SELECT id || $2,id,"businessId",$3,\'+15195550123\',\'fixture\',$4::"SmsState",$5::timestamptz FROM "Appointment" WHERE id=$1',
+      [appointmentId, ':scheduled', 'scheduled-update', 'SCHEDULED', null],
+    );
+    await client.query(
+      'INSERT INTO "SmsNotification"(id,"appointmentId","businessId","eventKey",recipient,body,state,"dispatchStartedAt") '
+      + 'SELECT id || $2,id,"businessId",$3,\'+15195550123\',\'fixture\',$4::"SmsState",$5::timestamptz FROM "Appointment" WHERE id=$1',
+      [appointmentId, ':claimed', 'submitted-update', 'CLAIMED', new Date('2026-12-19T12:00:00Z')],
+    );
+    await client.query(await sql('202612190001_direct_retell'));
+    expect((await client.query('SELECT state,"errorCode","eventKey" FROM "SmsNotification" ORDER BY id')).rows).toEqual([
+      { state: 'ACCEPTED', errorCode: null, eventKey: 'booking-confirmation' },
+      { state: 'UNKNOWN', errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', eventKey: 'submitted-update' },
+      { state: 'INVALIDATED', errorCode: 'CONSENT_EVIDENCE_MISSING', eventKey: 'appointment-reminder' },
+      { state: 'SUPPRESSED', errorCode: 'OPTIONAL_SMS_RETIRED', eventKey: 'scheduled-update' },
+    ]);
     expect((await client.query('SELECT to_jsonb(e) AS v FROM "Estimate" e WHERE id=$1', [estimateId])).rows).toEqual(before);
     expect((await client.query('SELECT relrowsecurity FROM pg_class WHERE oid=\'"SmsConsent"\'::regclass')).rows).toEqual([{ relrowsecurity: true }]);
   } finally {

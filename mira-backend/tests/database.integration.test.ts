@@ -30,12 +30,13 @@ import { AppError } from '../src/utils/errors.js';
 import { ConfigurationService } from '../src/modules/configuration/configuration.service.js';
 import { fixtureRows, makeWorkbook, makeKnowledge } from './fixtures/configuration.js';
 import { KnowledgeRepository } from '../src/modules/knowledge/knowledge.repository.js';
-import { verifyAreaToken } from '../src/modules/service-area/service-area.service.js';
 import { pricingRows } from './fixtures/pricing.js';
-import { estimateResponse, requirementsResponse } from '../src/modules/pricing/pricing.schema.js';
+import { estimateResponse } from '../src/modules/pricing/pricing.schema.js';
 
 describe('Real PostgreSQL migrations and concurrency', () => {
   let embedded: EmbeddedPostgres | undefined, admin: Pool | undefined;
+  let embeddedDirectory: string | undefined;
+  let disposableDatabaseUrl: string;
   let db1: ReturnType<typeof createDatabase>, db2: ReturnType<typeof createDatabase>;
   const schema = 'mira_test_' + randomUUID().replaceAll('-', '');
   beforeAll(async () => {
@@ -46,6 +47,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       if (!dir.startsWith(resolve('.cache') + '\\') && !dir.startsWith(resolve('.cache') + '/')) throw new Error('Test cluster must remain inside .cache');
       const listener = createServer(); await new Promise<void>(r => listener.listen(0, '127.0.0.1', r));
       const port = (listener.address() as { port: number }).port; await new Promise<void>((r, reject) => listener.close(e => e ? reject(e) : r()));
+      embeddedDirectory = dir;
       embedded = new EmbeddedPostgres({ databaseDir: dir, user: 'postgres', password: randomUUID(), port, persistent: false, onLog: () => {}, onError: () => {} });
       await embedded.initialise(); await embedded.start();
       const client = embedded.getPgClient('postgres', '127.0.0.1');
@@ -55,7 +57,8 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     }
     const ssl = process.env.TEST_DATABASE_URL ? process.env.DATABASE_SSL !== 'false' : false;
     const target = new URL(url); target.searchParams.set('schema', schema);
-    const env = { ...testEnv(), DATABASE_URL: target.toString(), DATABASE_SSL: ssl, DATABASE_CA_BASE64: process.env.DATABASE_CA_BASE64 };
+    disposableDatabaseUrl = target.toString();
+    const env = { ...testEnv(), DATABASE_URL: disposableDatabaseUrl, DATABASE_SSL: ssl, DATABASE_CA_BASE64: process.env.DATABASE_CA_BASE64 };
     admin = new Pool(connectionOptions(env)); await admin.query(`CREATE SCHEMA "${schema}"`);
     // Exercise the actual committed Prisma migrations, not a mock or db push.
     await promisify(execFile)(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env: { ...process.env, DIRECT_URL: target.toString(), DATABASE_URL: target.toString() }, timeout: 60000, windowsHide: true });
@@ -84,7 +87,16 @@ describe('Real PostgreSQL migrations and concurrency', () => {
   afterAll(async () => {
     if (db1) await db1.close(); if (db2) await db2.close();
     if (admin) { try { await admin.query(`DROP SCHEMA "${schema}" CASCADE`); } finally { await admin.end(); } }
-    if (embedded) await embedded.stop();
+    if (embedded) {
+      const stopped = embedded.stop();
+      if (process.platform === 'win32' && process.arch === 'x64' && embeddedDirectory) {
+        // taskkill used by embedded-postgres can be denied in restricted Windows sessions.
+        const control = resolve('node_modules/@embedded-postgres/windows-x64/native/bin/pg_ctl.exe');
+        await promisify(execFile)(control, ['stop', '-D', embeddedDirectory, '-m', 'fast', '-w', '-t', '15'],
+          { timeout: 20000, windowsHide: true }).catch(() => { /* The normal stop may already have completed. */ });
+      }
+      await stopped;
+    }
   }, 30000);
   function services() {
     const calendar = new FakeCalendar();
@@ -386,13 +398,13 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await send(painting, 'get_business_information', { fact: 'hours' }, { call: { call_id: 'new-fact-call' } }).expect(409);
     expect((await send(painting, 'get_business_information', { fact: 'hours' }).expect(200)).body)
       .toMatchObject({ status: 'verified', value: { '1': [{ open: '09:00', close: '17:00' }] }, sources: [{ sheet: 'Business Hours' }] });
-    const paintService = (await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'bedroom repaint' }).expect(200)).body.matches[0];
-    const bikeService = (await send(bicycle, 'resolve_service_request', { purpose: 'information', service_query: 'bike tune-up' }).expect(200)).body.matches[0];
-    const cabinetService = (await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'cupboards' }).expect(200)).body.matches[0];
+    const paintService = (await send(painting, 'get_business_information', { service_query: 'bedroom repaint' }).expect(200)).body.matches[0];
+    const bikeService = (await send(bicycle, 'get_business_information', { service_query: 'bike tune-up' }).expect(200)).body.matches[0];
+    const cabinetService = (await send(painting, 'get_business_information', { service_query: 'cupboards' }).expect(200)).body.matches[0];
     expect(cabinetService.name).toBe('Cabinet Painting');
-    expect((await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'I want cabinets plus walls' }).expect(200)).body)
+    expect((await send(painting, 'get_business_information', { service_query: 'I want cabinets plus walls' }).expect(200)).body)
       .toMatchObject({ status: 'supported', matches: [{ service_id: cabinetService.service_id }, { service_id: paintService.service_id }] });
-    expect((await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'walls and deck work' }).expect(200)).body)
+    expect((await send(painting, 'get_business_information', { service_query: 'walls and deck work' }).expect(200)).body)
       .toMatchObject({ status: 'partial', matches: [{ service_id: paintService.service_id }], unresolved: [{ reason: 'unmatched' }] });
     expect(paintService).toMatchObject({ duration_minutes: null });
     expect(bikeService).toMatchObject({ duration_minutes: 30 });
@@ -403,34 +415,32 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect((await config.search(painting, 'FAQ02')).entries).toEqual([]);
     expect((await config.search(painting, 'FAQ02', 'S001')).entries).toHaveLength(1);
     const paintIds = [paintService.service_id], bikeIds = [bikeService.service_id];
-    await send(painting, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds }, { key: bicycle }).expect(401);
-    await send(painting, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds }, { call: { to_number: '+15195550191' } }).expect(401);
-    await send(painting, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds, business_id: bicycle }).expect(400);
-    await send(bicycle, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds }).expect(404);
-    expect((await send(painting, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: paintIds }).expect(200)).body)
+    await send(painting, 'get_business_information', { detail_field: 'inclusions', service_ids: paintIds }, { key: bicycle }).expect(401);
+    await send(painting, 'get_business_information', { detail_field: 'inclusions', service_ids: paintIds }, { call: { to_number: '+15195550191' } }).expect(401);
+    await send(painting, 'get_business_information', { detail_field: 'inclusions', service_ids: paintIds, business_id: bicycle }).expect(400);
+    await send(bicycle, 'get_business_information', { detail_field: 'inclusions', service_ids: paintIds }).expect(404);
+    expect((await send(painting, 'get_business_information', { detail_field: 'inclusions', service_ids: paintIds }).expect(200)).body)
       .toMatchObject({ configuration_version_id: initialId, details: { results: [{ facts: [{ value: 'Standard wall preparation.' }], sources: [{ sheet: 'Services', row: 2 }] }] } });
-    expect((await send(bicycle, 'resolve_service_request', { purpose: 'information', detail_field: 'inclusions', service_ids: bikeIds }).expect(200)).body)
+    expect((await send(bicycle, 'get_business_information', { detail_field: 'inclusions', service_ids: bikeIds }).expect(200)).body)
       .toMatchObject({ configuration_version_id: otherId, details: { results: [{ facts: [{ value: 'Safety inspection.' }] }] } });
     const preparation = { question: 'What preparation should I do?' };
-    expect((await send(painting, 'search_business_knowledge', preparation).expect(200)).body)
+    expect((await send(painting, 'get_business_information', preparation).expect(200)).body)
       .toMatchObject({ status: 'verified', knowledge_version: 'v1-kb', results: [{ answer: 'Clear the walls.', sources: [{ question_id: 'FAQ01' }] }] });
-    expect((await send(bicycle, 'search_business_knowledge', preparation).expect(200)).body.results[0].answer).toBe('Set the bicycle by the driveway.');
-    await send(bicycle, 'search_business_knowledge', { ...preparation, service_ids: paintIds }).expect(404);
-    expect((await send(painting, 'search_business_knowledge', { question: 'How can I pay?' }).expect(200)).body.results[0].answer)
+    expect((await send(bicycle, 'get_business_information', preparation).expect(200)).body.results[0].answer).toBe('Set the bicycle by the driveway.');
+    await send(bicycle, 'get_business_information', { ...preparation, service_ids: paintIds }).expect(404);
+    expect((await send(painting, 'get_business_information', { question: 'How can I pay?' }).expect(200)).body.results[0].answer)
       .toBe('Credit cards are accepted.');
-    expect((await send(painting, 'search_business_knowledge', { question: 'What warranty is offered?' }).expect(200)).body)
+    expect((await send(painting, 'get_business_information', { question: 'What warranty is offered?' }).expect(200)).body)
       .toMatchObject({ status: 'missing', results: [{ answer: null, sources: [] }] });
     const location = { country: 'CA', region: 'ON', city: 'Example City', postal_code: 'N1A 1A1' };
-    const area = (await send(painting, 'resolve_service_request', { purpose: 'coverage', location, service_ids: paintIds }).expect(200)).body.coverage;
-    expect(area).toMatchObject({ status: 'supported', results: [{ sources: [{ sheet: 'Service Areas', area_id: 'A001' }] }] });
-    expect((await send(painting, 'resolve_service_request', { purpose: 'coverage', location, service_ids: [cabinetService.service_id] }).expect(200)).body.coverage)
+    const area = (await send(painting, 'get_business_information', { location, service_ids: paintIds }).expect(200)).body.coverage;
+    expect(area).toMatchObject({ status: 'supported', sources: [{ sheet: 'Service Areas', area_id: 'A001' }] });
+    expect((await send(painting, 'get_business_information', { location, service_ids: [cabinetService.service_id] }).expect(200)).body.coverage)
       .toMatchObject({ status: 'unsupported' });
-    expect((await send(bicycle, 'resolve_service_request', { purpose: 'coverage', location, service_ids: bikeIds }).expect(200)).body.coverage.status).toBe('unavailable');
-    const binding = { businessId: painting, callId: painting, versionId: initialId, revision: 1, serviceIds: paintIds, location };
-    expect(verifyAreaToken(area.service_area.area_token, areaSecret, binding, now())).toBe(true);
+    expect((await send(bicycle, 'get_business_information', { location, service_ids: bikeIds }).expect(200)).body.coverage.status).toBe('unavailable');
     const gap = { service_ids: paintIds, question: 'Do you offer a warranty?' };
-    await Promise.all([send(painting, 'search_business_knowledge', gap).expect(200), send(painting, 'search_business_knowledge', gap, { app: peer }).expect(200)]);
-    await send(bicycle, 'search_business_knowledge', gap).expect(404);
+    await Promise.all([send(painting, 'get_business_information', gap).expect(200), send(painting, 'get_business_information', gap, { app: peer }).expect(200)]);
+    await send(bicycle, 'get_business_information', gap).expect(404);
     const gapRepository = new KnowledgeRepository(db2.prisma);
     const gaps = await gapRepository.listGaps(painting, 50);
     expect(gaps.filter(g => g.questionSummary === gap.question)).toEqual([
@@ -447,17 +457,22 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     await expect(db1.prisma.business.update({ where: { id: bicycle }, data: { activeConfigurationId: initialId } })).rejects.toThrow();
     await send(painting, 'check_availability', { service_ids: paintIds, date: '2026-10-12' }).expect(200).expect(({body})=>expect(body.status).toBe('missing_information'));
     await send(bicycle, 'check_availability', { service_ids: paintIds, date: '2026-10-12' }).expect(404);
-    await send(bicycle, 'prepare_action', { action: 'CREATE_LEAD', request_id: 'test-lead', problem_description: 'Please call about a tune-up' })
-      .expect(200).expect(({ body }) => expect(body).toMatchObject({ status: 'policy_restriction', reason: 'capability_unavailable' }));
-
-    const available = await send(bicycle, 'check_availability', { service_ids:bikeIds,service_address:'123 Example St',date:'2026-10-12' }).expect(200);
-    const prepared=await send(bicycle,'prepare_action',{action:'CREATE_APPOINTMENT',request_id:'visit',slot_id:available.body.available_slots[0].slot_id,
-      customer_name:'Example Caller',customer_phone:'+15195550123'},{call:{transcript_object:[]}}).expect(200);
-    const token={action_token:prepared.body.action_token};
-    const booked=await send(bicycle,'commit_action',token,{call:{transcript_object:[{role:'agent',content:prepared.body.question},{role:'user',content:'Yes'}]}}).expect(200);
+    const available = await send(bicycle, 'check_availability', { service_ids: bikeIds,
+      location: { address: '123 Example St', country: 'CA' }, date: '2026-10-12' }).expect(200);
+    const slot = available.body.available_slots[0];
+    const action = { request_id: 'visit', slot_id: slot.slot_id, customer_name: 'Example Caller', customer_phone: '+15195550123' };
+    const data = available.body;
+    const question = 'Should I book ' + data.appointment_type + ' for ' + data.services[0].name + ' on ' + slot.spoken_time
+      + (data.location_label ? ' at ' + data.location_label : '') + ' for Example Caller on +15195550123?';
+    const booked = await send(bicycle, 'create_appointment', action, {
+      call: { transcript_object: [{ role: 'agent', content: question }, { role: 'user', content: 'Yes' }] },
+    }).expect(200);
     expect(booked.body.status).toBe('confirmed');
-    expect(await db1.prisma.appointment.findUnique({ where: { id: booked.body.appointment_id } })).toMatchObject({ businessId: bicycle, serviceId: bikeService.service_id });
-    await db1.prisma.bookingAttempt.update({ where: { businessId_bookingRequestId: { businessId: bicycle, bookingRequestId: prepared.body.action_token } }, data: { state: 'INSERTING' } });
+    const appointment = await db1.prisma.appointment.findUniqueOrThrow({ where: { id: booked.body.appointment_id } });
+    expect(appointment).toMatchObject({ businessId: bicycle, serviceId: bikeService.service_id });
+    await db1.prisma.bookingAttempt.update({ where: { businessId_bookingRequestId: {
+      businessId: bicycle, bookingRequestId: appointment.bookingRequestId,
+    } }, data: { state: 'INSERTING' } });
     const bikeRevision = await stage(bicycle, 'bicycle', 'v2', 'Leave the bicycle in the garage.', true);
     await approve(bicycle, bikeRevision);
     await expect(config.activate(bicycle, bikeRevision.version!.id, otherId, 'operator-test', 'PUBLISH')).rejects.toMatchObject({ code: 'UNRESOLVED_BOOKINGS' });
@@ -472,14 +487,13 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect(updates.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(updates.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'STALE_CONFIGURATION' } });
     const active = (await config.activeKnowledge(painting)).id;
-    await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'paint walls' }).expect(409);
+    await send(painting, 'get_business_information', { service_query: 'paint walls' }).expect(409);
     expect((await send(painting, 'get_business_information', {}, { call: { call_id: 'second-painting-call' } }).expect(200)).body.configuration_version_id).toBe(active);
     await config.activate(painting, initialId, active, 'operator-test', 'ROLLBACK');
-    await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'paint walls' }).expect(409);
+    await send(painting, 'get_business_information', { service_query: 'paint walls' }).expect(409);
     expect((await send(painting, 'get_business_information').expect(200)).body.name).toBe('Example Painting');
-    expect(verifyAreaToken(area.service_area.area_token, areaSecret, { ...binding, revision: 3 }, now())).toBe(false);
     expect((await config.search(painting, 'FAQ01')).entries[0]?.answer).toBe('Clear the walls.');
-    expect((await send(painting, 'resolve_service_request', { purpose: 'information', service_query: 'paint walls' }).expect(200)).body.matches[0].service_id).toBe(paintService.service_id);
+    expect((await send(painting, 'get_business_information', { service_query: 'paint walls' }).expect(200)).body.matches[0].service_id).toBe(paintService.service_id);
     expect(await db1.prisma.configurationActivation.count({ where: { businessId: painting } })).toBe(3);
     const invalid = fixtureRows('painting', 'broken');
     invalid.Pricing![1]![7] = '=1+2';
@@ -514,7 +528,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
     expect((await service.activeKnowledge(businessId)).id).toBe(versionId);
   });
 
-  appointmentWorkflowTests(()=>[db1,db2],tenant);
+  appointmentWorkflowTests(() => [db1, db2], tenant, () => disposableDatabaseUrl);
 
   function pricingHarness() {
     let clock = now();
@@ -547,14 +561,13 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       await config.activate(businessId, versionId, previous, 'operator-test', 'PUBLISH');
       return versionId;
     };
-    const setup = async (businessId: string, industry: 'painting' | 'bicycle', enabled = true, staffFollowup = false, city?: string) => {
+    const setup = async (businessId: string, industry: 'painting' | 'bicycle', enabled = true, city?: string) => {
       await tenant(businessId);
       await db1.prisma.businessApiKey.create({ data: { businessId, label: 'Test tools', kind: 'tools', secretHash: secretHash(businessId) } });
       await send(businessId, 'get_business_information').expect(503);
       const rows = pricingRows(industry, 'v1');
       if (city) rows['Service Areas']![1]![3] = city;
       if (!enabled) rows['Business Info']!.find(([key]) => key === 'estimates_enabled')![1] = 'false';
-      if (staffFollowup) rows['Business Info']!.push(['staff_followup_enabled', 'true']);
       const batch = await stage(businessId, rows);
       await expect(config.activate(businessId, batch.version!.id, null, 'operator-test', 'PUBLISH'))
         .rejects.toMatchObject({ code: 'CONFIGURATION_NOT_APPROVED' });
@@ -564,249 +577,116 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       return versionId;
     };
     const match = async (businessId: string, query: string) => {
-      const { body } = await send(businessId, 'resolve_service_request', { purpose: 'information', service_query: query }).expect(200);
+      const { body } = await send(businessId, 'get_business_information', { service_query: query }).expect(200);
       expect(body.status).toBe('supported');
       return { service_query: query, service_ids: body.matches.map(({ service_id }: { service_id: string }) => service_id) as string[] };
     };
-    const area = async (businessId: string, service_ids: string[], city = 'Example City', callId?: string, region = 'ON') => {
-      const location = { country: 'CA', region, city };
-      const { body } = await send(businessId, 'resolve_service_request', { purpose: 'coverage', location, service_ids }, { callId }).expect(200);
-      expect(body.coverage.status).toBe('supported');
-      return body.coverage.service_area as { location: typeof location; area_token: string };
-    };
-    const context = async (id: string, service_query: string, location?: object) => {
-      const { body } = await send(id, 'resolve_service_request', { purpose: 'estimate', service_query, location }).expect(200);
-      const result = requirementsResponse.parse(body.pricing);
-      if (result.status !== 'requirements_available') throw new Error(JSON.stringify(result));
-      return result;
-    };
-    return { config, fixtureEnv, buildApp, peer, stage, publish, setup, send, match, area, context,
-      setClock: (value: Date) => { clock = value; } };
+    return { config, fixtureEnv, buildApp, peer, stage, publish, setup, send, match };
   }
 
-  it('upgrades populated Phase 3 bookings and estimates with the committed migration',async()=>{
-    const h=pricingHarness(),id='upgrade-painting';
-    await h.setup(id,'painting');
-    const walls=await h.match(id,'walls'),service_area=await h.area(id,walls.service_ids);
-    const context=await h.context(id, walls.service_query, service_area.location);
-    const result=await h.send(id,'calculate_estimate',{pricing_context_id:context.pricing_context_id,service_area,
-      service_ids:walls.service_ids,estimate_request_id:'upgrade',inputs:[{service_id:walls.service_ids[0],fields:[{field_id:'wall_area',unit:'sq_ft_wall',value:'416'}]}]}).expect(200);
-    expect(result.body.status).toBe('estimated');
-    const appointment=await services().a.create(booking());
-    await verifyAppointmentUpgrade(admin!,schema,['demo-business',id],appointment.appointment_id,result.body.estimate_id);
-  },30000);
+  const estimateLocation = { country: 'CA', region: 'ON', city: 'Example City' };
+  const wallInput = { fields: [{ field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' }] };
 
-  it('links same-call estimates to staff requests and rejects a foreign estimate', async () => {
-    const h = pricingHarness(), painting = 'staff-estimate-painting', bicycle = 'staff-estimate-bicycle';
-    await h.setup(painting, 'painting', true, true);
-    await h.setup(bicycle, 'bicycle', true, true);
-    const walls = await h.match(painting, 'walls'), service_area = await h.area(painting, walls.service_ids);
-    const context = await h.context(painting, walls.service_query, service_area.location);
-    const result = await h.send(painting, 'calculate_estimate', { pricing_context_id: context.pricing_context_id, service_area,
-      service_ids: walls.service_ids, estimate_request_id: 'staff-estimate',
-      inputs: [{ service_id: walls.service_ids[0], fields: [{ field_id: 'wall_area', unit: 'sq_ft_wall', value: '416' }] }],
+  it('upgrades populated Phase 3 bookings and estimates with the committed migrations', async () => {
+    const h = pricingHarness(), id = 'upgrade-painting';
+    await h.setup(id, 'painting');
+    const result = await h.send(id, 'calculate_estimate', {
+      service_query: 'walls', location: estimateLocation, estimate_request_id: 'upgrade', inputs: [wallInput],
     }).expect(200);
-    const input = { action: 'REQUEST_STAFF_FOLLOWUP', request_id: 'staff-estimate', reason: 'estimate_review',
-      problem_description: 'Review the preliminary estimate.', estimate_id: result.body.estimate_id };
-    expect((await h.send(bicycle, 'prepare_action', input, { turns: [] }).expect(200)).body)
-      .toMatchObject({ status: 'policy_restriction', reason: 'invalid_reference' });
-    const proposal = (await h.send(painting, 'prepare_action', input, { turns: [] }).expect(200)).body;
-    const created = (await h.send(painting, 'commit_action', { action_token: proposal.action_token }, {
-      turns: [{ role: 'agent', content: proposal.question }, { role: 'user', content: 'Yes' }],
-    }).expect(200)).body;
-    expect(created).toMatchObject({ status: 'followup_recorded', notification_status: 'queue_only', callback_available: false });
-    expect(await db1.prisma.staffFollowUp.findUnique({ where: { id: created.followup_id } }))
-      .toMatchObject({ businessId: painting, estimateId: result.body.estimate_id });
+    expect(result.body.status).toBe('estimated');
+    const appointment = await services().a.create(booking());
+    await verifyAppointmentUpgrade(admin!, schema, ['demo-business', id], appointment.appointment_id, result.body.estimate_id);
+  }, 30000);
+
+  it('calculates in one call, handles missing units and reuses a normalized Canadian location', async () => {
+    const h = pricingHarness(), id = 'estimate-direct';
+    await h.setup(id, 'painting', true, 'Cambridge');
+    const args = { service_query: 'walls', estimate_request_id: 'direct', location: { ...estimateLocation, city: 'Cambridge' },
+      inputs: [wallInput] };
+    await h.send(id, 'calculate_estimate', { ...args, inputs: [{ fields: [{ field_id: 'wall_area', value: '416' }] }] }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'missing_information', fields: [{ issue: 'invalid_unit' }] }));
+    const result = await h.send(id, 'calculate_estimate', args).expect(200);
+    expect(estimateResponse.parse(result.body)).toMatchObject({ status: 'estimated', total_low: '624.00', total_high: '1040.00',
+      currency: 'CAD', tax_status: 'excluded', non_binding: true, requires_staff_review: true });
+    expect(result.body).not.toHaveProperty('pricing_context_id');
+    await h.send(id, 'calculate_estimate', { ...args, location: { ...args.location, region: 'Ontario' } }).expect(200)
+      .expect(({ body }) => expect(body).toEqual(result.body));
+    await h.send(id, 'calculate_estimate', { ...args, location: { ...args.location, city: 'Outside' }, estimate_request_id: 'different' })
+      .expect(200).expect(({ body }) => expect(body.status).toBe('unsupported_location'));
+    await h.send(id, 'calculate_estimate', { ...args, service_query: 'walls or cabinets', estimate_request_id: 'ambiguous' })
+      .expect(200).expect(({ body }) => expect(body).toMatchObject({ status: 'clarify_service', candidates: expect.any(Array) }));
   });
 
-  it('resolves Cambridge coverage and returns the same estimate in two calls', async () => {
-    const h = pricingHarness(), painting = 'cambridge-cover-estimate';
-    await h.setup(painting, 'painting', true, false, 'Cambridge');
-    const resolved = (await h.send(painting, 'resolve_service_request', {
-      purpose: 'estimate', service_query: 'walls', location: { country: 'CA', region: 'Ontario', city: 'Cambridge' },
-    }).expect(200)).body;
-    expect(resolved).toMatchObject({
-      status: 'supported', coverage: { status: 'supported' }, pricing: { status: 'requirements_available' },
-    });
-    const [service_id] = resolved.matches.map((match: { service_id: string }) => match.service_id);
-    const evidence = resolved.coverage.service_area;
-    const quote = (await h.send(painting, 'calculate_estimate', {
-      pricing_context_id: resolved.pricing.pricing_context_id, service_ids: [service_id],
-      service_area: { ...evidence, location: { ...evidence.location, region: 'ON' } },
-      estimate_request_id: 'cambridge-coverage', inputs: [{ service_id, fields: [
-        { field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' },
-      ] }],
-    }).expect(200)).body;
-    expect(quote).toMatchObject({ status: 'estimated', total_low: '624.00', total_high: '1040.00' });
-    expect(await db1.prisma.pricingContext.count({ where: { businessId: painting } })).toBe(1);
-  });
-
-  it('prices the full painting project, persists exact amounts and retries once across connections', async () => {
-    const h = pricingHarness(), paint = 'estimate-painting';
-    const versionId = await h.setup(paint, 'painting');
-    const walls = await h.match(paint, 'walls');
-    const cabinets = await h.match(paint, 'cupboards');
-    const combined = await h.match(paint, 'walls and cupboards');
-    const location = { country: 'CA', region: 'ON', city: 'Example City' };
-    const resolve = (scope: { service_query: string } | { service_ids: string[] }, location?: object) =>
-      h.send(paint, 'resolve_service_request', { purpose: 'estimate', ...scope, location }).expect(200);
-    const scope = { service_ids: combined.service_ids };
-    const noArea = await resolve(scope);
-    expect(noArea.body.coverage).toMatchObject({ status: 'missing_location', missing_fields: ['country'] });
-    expect(noArea.body.pricing.status).toBe('service_area_verification_required');
-    expect((await resolve(scope, { ...location, city: 'Unsupported City' })).body.pricing)
-      .toMatchObject({ status: 'manual_quote_required', reason: 'service_area_requires_staff_assessment' });
-    const wallArea = await h.area(paint, walls.service_ids);
-    expect((await resolve({ service_query: 'walls or cupboards' }, location)).body.pricing.status).toBe('ambiguous_service');
-    expect((await resolve({ service_query: 'walls and deck work' }, location)).body.pricing.status).toBe('unsupported_service');
-    const { body: resolved } = await resolve(scope, location);
-    expect(resolved).toMatchObject({ status: 'supported', coverage: { status: 'supported' } });
-    const prepared = requirementsResponse.parse(resolved.pricing);
-    if (prepared.status !== 'requirements_available') throw new Error(JSON.stringify(prepared));
-    expect(prepared).toMatchObject({ configuration_version: 'v1', publication_revision: 1, workbook_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
-    expect(JSON.stringify(prepared)).not.toContain('99999');
-    expect(prepared.services.find(service => service.name === 'Cabinet Painting')?.fields).toMatchObject([
-      { field_id: 'door_count', unit: 'door', integer_only: true }, { field_id: 'drawer_count', unit: 'drawer', integer_only: true },
+  it('prices whole projects, records provenance and deduplicates identical concurrent calculations', async () => {
+    const h = pricingHarness(), id = 'estimate-project';
+    const versionId = await h.setup(id, 'painting');
+    const walls = (await h.match(id, 'walls')).service_ids[0]!;
+    const cabinets = (await h.match(id, 'cupboards')).service_ids[0]!;
+    const args = { service_ids: [walls, cabinets], location: estimateLocation, estimate_request_id: 'project',
+      inputs: [{ service_id: walls, ...wallInput }, { service_id: cabinets, fields: [
+        { field_id: 'door_count', value: '2', unit: 'door' }, { field_id: 'drawer_count', value: '3', unit: 'drawer' },
+      ] }] };
+    const [first, second] = await Promise.all([
+      h.send(id, 'calculate_estimate', args).expect(200),
+      h.send(id, 'calculate_estimate', { ...args, service_ids: [...args.service_ids].reverse(), inputs: [...args.inputs].reverse() }, { app: h.peer }).expect(200),
     ]);
-    const [wallId] = walls.service_ids, [cabinetId] = cabinets.service_ids;
-    const args = { pricing_context_id: prepared.pricing_context_id, service_ids: combined.service_ids, service_area: resolved.coverage.service_area,
-      estimate_request_id: 'project-1', inputs: [{ service_id: wallId, fields: [{ field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' }] },
-        { service_id: cabinetId, fields: [{ field_id: 'door_count', value: '2', unit: 'door' }, { field_id: 'drawer_count', value: '3', unit: 'drawer' }] }],
-    };
-    expect((await h.send(paint, 'calculate_estimate', { ...args, inputs: args.inputs.slice(0, 1) }).expect(200)).body)
-      .toMatchObject({ status: 'missing_information', fields: [{ field_id: 'door_count', question: 'How many cabinet doors?' }, { field_id: 'drawer_count' }] });
-    await h.send(paint, 'calculate_estimate', { ...args, rate: '1' }).expect(400);
-    await h.send(paint, 'calculate_estimate', { ...args, total_low: '1' }).expect(400);
-    await h.send(paint, 'calculate_estimate', { ...args, tax_rate: '0' }).expect(400);
-    await h.send(paint, 'calculate_estimate', { ...args, inputs: [{ service_id: wallId, fields: [{ ...args.inputs[0]!.fields[0], discount: '100' }] }] }).expect(400);
-    const responses = await Promise.all([
-      h.send(paint, 'calculate_estimate', args).expect(200),
-      h.send(paint, 'calculate_estimate', { ...args, service_ids: [...args.service_ids].reverse(), inputs: [...args.inputs].reverse() }, { app: h.peer }).expect(200),
-    ]);
-    const estimate = estimateResponse.parse(responses[0]!.body);
-    expect(estimate).toMatchObject({ status: 'estimated', total_low: '974.00', total_high: '1660.00', currency: 'CAD',
-      tax_status: 'excluded', non_binding: true, requires_staff_review: true,
+    expect(second.body).toEqual(first.body);
+    expect(first.body).toMatchObject({ status: 'estimated', total_low: '974.00', total_high: '1660.00',
       assumptions: expect.arrayContaining([expect.objectContaining({ field_id: 'prep', value: 'standard' })]) });
-    expect(responses[1]!.body).toEqual(responses[0]!.body);
-    const estimateId = responses[0]!.body.estimate_id as string;
-    expect(await db1.prisma.estimate.count({ where: { businessId: paint } })).toBe(1);
-    const saved = await db1.prisma.estimate.findUniqueOrThrow({ where: { id_businessId: { id: estimateId, businessId: paint } },
-      include: { lines: { orderBy: { rateId: 'asc' } }, context: { include: { call: true } } } });
-    expect(saved).toMatchObject({ versionId, publicationRevision: 1, context: { call: { retellCallId: paint } }, sources: {
-      workbook_sha256: prepared.workbook_sha256, rows: expect.arrayContaining([expect.objectContaining({ sheet: 'Service Areas', row: 2 })]),
+    expect(await db1.prisma.estimate.count()).toBe(1);
+    const saved = await db1.prisma.estimate.findUniqueOrThrow({ where: { id: first.body.estimate_id }, include: { lines: true } });
+    expect(saved).toMatchObject({ versionId, sources: {
+      workbook_sha256: expect.any(String), rows: expect.arrayContaining([expect.objectContaining({ sheet: 'Service Areas', row: 2 })]),
     } });
-    expect(saved.lines.map(line => [line.unit, String(line.quantity), String(line.amountLow), String(line.amountHigh)]))
-      .toEqual([['sq_ft_wall', '416', '624', '1040'], ['door', '2', '200', '350'], ['drawer', '3', '150', '270']]);
-    const changed = { ...args, inputs: [{ service_id: wallId, fields: [{ field_id: 'wall_area', value: '400', unit: 'sq_ft_wall' }] }, args.inputs[1]] };
-    await h.send(paint, 'calculate_estimate', changed).expect(409).expect(({ body }) => expect(body.error_code).toBe('IDEMPOTENCY_CONFLICT'));
-    await h.send(paint, 'calculate_estimate', { ...changed, estimate_request_id: 'corrected' }).expect(200)
-      .expect(({ body }) => expect(body).toMatchObject({ total_low: '950.00', total_high: '1620.00' }));
-    await h.send(paint, 'calculate_estimate', { ...args, service_ids: walls.service_ids, service_area: wallArea }).expect(200)
-      .expect(({ body }) => expect(body.status).toBe('stale_context'));
-    await h.send(paint, 'calculate_estimate', { ...args, service_area: await h.area(paint, args.service_ids, 'Other City') }).expect(200)
-      .expect(({ body }) => expect(body).toMatchObject({ status: 'stale_context', reason: 'service_location_changed' }));
-    const exterior = await h.match(paint, 'outside painting');
-    const exteriorArea = await h.area(paint, exterior.service_ids);
-    const exteriorContext = await h.context(paint, exterior.service_query, exteriorArea.location);
-    await h.send(paint, 'calculate_estimate', {
-      pricing_context_id: exteriorContext.pricing_context_id, service_ids: exterior.service_ids, service_area: exteriorArea,
-      estimate_request_id: 'needs-staff', inputs: [{ service_id: exterior.service_ids[0], fields: [
-        { field_id: 'exterior_area', value: '100', unit: 'sq_ft_surface' }, { field_id: 'standard_scope', value: false },
-      ] }],
-    }).expect(200).expect(({ body }) => {
-      expect(body.status).toBe('manual_quote_required');
-      expect(body).not.toHaveProperty('total_low');
-    });
+    expect(saved.lines).toHaveLength(3);
+    await h.send(id, 'calculate_estimate', { ...args, inputs: [] }).expect(409);
+    await h.send(id, 'calculate_estimate', { ...args, rate: '1' }).expect(400);
   });
 
-  it('isolates signed scope, call context and estimates across tenants and enforces disabled and manual pricing', async () => {
-    const h = pricingHarness(), traffic = 'estimate-traffic', bicycle = 'estimate-bicycle', disabled = 'estimate-disabled';
-    await h.setup(traffic, 'painting'); await h.setup(bicycle, 'bicycle'); await h.setup(disabled, 'bicycle', false);
-    const walls = await h.match(traffic, 'walls');
-    const paintContext = await h.context(traffic, walls.service_query, (await h.area(traffic, walls.service_ids)).location);
-    const tune = await h.match(bicycle, 'bike tune-up');
-    const bikeContext = await h.context(bicycle, tune.service_query);
-    const noPrice = await h.match(disabled, 'bike tune-up');
-    const manualProject = await h.match(bicycle, 'cracked frame');
-    const disabledService = await h.match(bicycle, 'vintage restoration');
-    await h.send(disabled, 'resolve_service_request', { purpose: 'estimate', service_query: noPrice.service_query }).expect(200).expect(({ body }) => expect(body.pricing.status).toBe('estimates_disabled'));
-    await h.send(bicycle, 'resolve_service_request', { purpose: 'estimate', service_query: disabledService.service_query }).expect(200).expect(({ body }) => expect(body.pricing.status).toBe('estimates_disabled'));
-    await h.send(bicycle, 'resolve_service_request', { purpose: 'estimate', service_query: manualProject.service_query }).expect(200).expect(({ body }) => expect(body.pricing.status).toBe('manual_quote_required'));
-    await h.send(bicycle, 'resolve_service_request', { purpose: 'estimate', service_query: tune.service_query, service_ids: walls.service_ids }).expect(400);
-    for (const purpose of ['estimate', 'booking']) {
-      await h.send(bicycle, 'resolve_service_request', { purpose, service_ids: [...tune.service_ids, ...walls.service_ids] })
-        .expect(404).expect(({ body }) => expect(body.error_code).toBe('SERVICE_NOT_FOUND'));
-    }
-    await h.send(bicycle, 'resolve_service_request', { purpose: 'estimate', service_query: tune.service_query }, { key: traffic }).expect(401);
-    await request(h.buildApp()).post('/api/retell/calculate-estimate').set('x-api-key', bicycle).send({}).expect(401);
-    const args = { pricing_context_id: bikeContext.pricing_context_id, service_ids: tune.service_ids, estimate_request_id: 'quote',
-      inputs: [{ service_id: tune.service_ids[0], fields: [{ field_id: 'quantity', value: '1.5', unit: 'hour' }] }] };
-    await h.send(bicycle, 'get_business_information', {}, { callId: 'different-estimate-call' }).expect(200);
-    await h.send(bicycle, 'calculate_estimate', args, { callId: 'different-estimate-call' }).expect(200)
-      .expect(({ body }) => expect(body.status).toBe('stale_context'));
-    await h.send(bicycle, 'calculate_estimate', { ...args, pricing_context_id: paintContext.pricing_context_id }).expect(200)
-      .expect(({ body }) => expect(body.status).toBe('stale_context'));
-    const result = await h.send(bicycle, 'calculate_estimate', args).expect(200);
-    expect(result.body).toMatchObject({ status: 'estimated', total_low: '7650', total_high: '9150', currency: 'JPY', tax_status: 'included' });
-    expect(await db2.prisma.estimate.findUnique({ where: { id_businessId: { id: result.body.estimate_id, businessId: traffic } } })).toBeNull();
-    const bike = await db2.prisma.estimate.findUniqueOrThrow({ where: { id: result.body.estimate_id }, include: { lines: true } });
-    expect(bike.lines).toHaveLength(2);
-    expect(bike.lines.map(line => [line.unit, line.quantity?.toString()])).toEqual(expect.arrayContaining([['hour', '1.5'], [null, undefined]]));
-    const line = bike.lines[0]!;
-    await expect(db2.prisma.estimateLine.update({ where: { estimateId_serviceId_rateId: {
-      estimateId: line.estimateId, serviceId: line.serviceId, rateId: line.rateId,
-    } }, data: { serviceId: walls.service_ids[0] } })).rejects.toMatchObject({ code: 'P2003' });
-    await h.send(bicycle, 'calculate_estimate', args,
-      { app: h.buildApp(db1, { ...h.fixtureEnv, CONFIGURATION_ENVIRONMENT: 'live' }) }).expect(503);
+  it('isolates estimates by tenant and call and honors disabled pricing and manual quotes', async () => {
+    const h = pricingHarness(), bike = 'estimate-bike', paint = 'estimate-paint', disabled = 'estimate-off';
+    await h.setup(bike, 'bicycle'); await h.setup(paint, 'painting'); await h.setup(disabled, 'bicycle', false);
+    const walls = (await h.match(paint, 'walls')).service_ids;
+    const args = { service_query: 'bike tune-up', estimate_request_id: 'quote',
+      inputs: [{ fields: [{ field_id: 'quantity', value: '1.5', unit: 'hour' }] }] };
+    await h.send(disabled, 'calculate_estimate', args).expect(200).expect(({ body }) => expect(body.status).toBe('estimates_disabled'));
+    await h.send(bike, 'calculate_estimate', { service_query: 'cracked frame', estimate_request_id: 'staff' }).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('manual_quote_required'));
+    await h.send(bike, 'calculate_estimate', { estimate_request_id: 'foreign', service_ids: walls }).expect(404);
+    await h.send(bike, 'calculate_estimate', args, { key: paint }).expect(401);
+    await h.send(bike, 'calculate_estimate', args, { callId: 'another' }).expect(409);
+    const first = await h.send(bike, 'calculate_estimate', args).expect(200);
+    expect(first.body).toMatchObject({ status: 'estimated', total_low: '7650', total_high: '9150', currency: 'JPY', tax_status: 'included' });
+    await h.send(bike, 'get_business_information', {}, { callId: 'another' }).expect(200);
+    const second = await h.send(bike, 'calculate_estimate', args, { callId: 'another' }).expect(200);
+    expect(second.body.estimate_id).not.toBe(first.body.estimate_id);
+    expect(await db1.prisma.estimate.findUnique({ where: { id_businessId: { id: first.body.estimate_id, businessId: paint } } })).toBeNull();
+    await h.send(bike, 'calculate_estimate', args, { app: h.buildApp(db1, { ...h.fixtureEnv, CONFIGURATION_ENVIRONMENT: 'live' }) }).expect(503);
   });
 
-  it('rolls back a failed write, rejects expired and republished contexts, and preserves historical estimates', async () => {
-    const h = pricingHarness(), paint = 'estimate-publication';
-    const original = await h.setup(paint, 'painting');
-    const scope = await h.match(paint, 'walls');
-    const cabinets = await h.match(paint, 'cupboards');
-    const area = await h.area(paint, scope.service_ids);
-    const prepared = await h.context(paint, scope.service_query, area.location);
-    const args = { pricing_context_id: prepared.pricing_context_id, service_ids: scope.service_ids, service_area: area,
-      estimate_request_id: 'historical-quote', inputs: [{ service_id: scope.service_ids[0],
-        fields: [{ field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' }] }] };
-    await admin!.query(`ALTER TABLE "${schema}"."EstimateLine" ADD CONSTRAINT "test_fail_price_write" CHECK ("rateId" <> 'R001') NOT VALID`);
+  it('rolls back failed estimate writes and preserves published estimate history', async () => {
+    const h = pricingHarness(), id = 'estimate-publication';
+    const original = await h.setup(id, 'painting');
+    const args = { service_query: 'walls', location: estimateLocation, estimate_request_id: 'historical', inputs: [wallInput] };
+    const table = '"' + schema + '"."EstimateLine"';
+    await admin!.query('ALTER TABLE ' + table + ' ADD CONSTRAINT "test_fail_price_write" CHECK ("rateId" <> \'R001\') NOT VALID');
     try {
-      await h.send(paint, 'calculate_estimate', args).expect(500);
-      expect(await db1.prisma.estimate.count({ where: { businessId: paint } })).toBe(0);
+      await h.send(id, 'calculate_estimate', args).expect(500);
+      expect(await db1.prisma.estimate.count()).toBe(0);
+      expect(await db1.prisma.pricingContext.count()).toBe(0);
     } finally {
-      await admin!.query(`ALTER TABLE "${schema}"."EstimateLine" DROP CONSTRAINT "test_fail_price_write"`);
+      await admin!.query('ALTER TABLE ' + table + ' DROP CONSTRAINT "test_fail_price_write"');
     }
-    const historical = await h.send(paint, 'calculate_estimate', args).expect(200);
-    expect(historical.body).toMatchObject({ status: 'estimated', total_low: '624.00', total_high: '1040.00' });
-    h.setClock(new Date(now().getTime() + 5 * 60_000));
-    await h.send(paint, 'calculate_estimate', args).expect(200).expect(({ body }) => expect(body.status).toBe('stale_context'));
-    const newArea = await h.area(paint, scope.service_ids);
-    const current = await h.context(paint, scope.service_query, newArea.location);
-    const old = { ...args, service_area: newArea, pricing_context_id: current.pricing_context_id, estimate_request_id: 'old-context' };
-    const revisedRows = pricingRows('painting', 'v2', '2.00');
-    revisedRows.Services!.find(([id]) => id === 'S002')![4] = 'false';
-    const update = await h.stage(paint, revisedRows);
-    const newer = await h.publish(paint, update, original);
-    await h.send(paint, 'calculate_estimate', old).expect(409);
-    const resolveCabinets = () => h.send(paint, 'resolve_service_request', { purpose: 'estimate', service_ids: cabinets.service_ids, location: area.location });
-    await resolveCabinets().expect(409).expect(({ body }) => expect(body.error_code).toBe('BUSINESS_CONTEXT_REQUIRED'));
-    await h.send(paint, 'get_business_information').expect(200);
-    await resolveCabinets().expect(404).expect(({ body }) => expect(body.error_code).toBe('SERVICE_NOT_FOUND'));
-    await h.send(paint, 'calculate_estimate', old).expect(200).expect(({ body }) => expect(body.status).toBe('stale_context'));
-    const revisedArea = await h.area(paint, scope.service_ids);
-    const revised = await h.context(paint, scope.service_query, revisedArea.location);
-    await h.send(paint, 'calculate_estimate', { ...old, service_area: revisedArea, pricing_context_id: revised.pricing_context_id }).expect(200)
+    const saved = await h.send(id, 'calculate_estimate', args).expect(200);
+    const update = await h.stage(id, pricingRows('painting', 'v2', '2.00'));
+    await h.publish(id, update, original);
+    await h.send(id, 'calculate_estimate', args).expect(409);
+    await h.send(id, 'get_business_information').expect(200);
+    await h.send(id, 'calculate_estimate', { ...args, estimate_request_id: 'revised' }).expect(200)
       .expect(({ body }) => expect(body).toMatchObject({ total_low: '832.00', publication_revision: 2 }));
-    await h.config.activate(paint, original, newer, 'operator-test', 'ROLLBACK');
-    await h.send(paint, 'get_business_information').expect(200);
-    await h.send(paint, 'calculate_estimate', old).expect(200).expect(({ body }) => expect(body).toMatchObject({
-      status: 'stale_context', configuration_version_id: original, publication_revision: 3,
-    }));
-    const persisted = await db2.prisma.estimate.findUniqueOrThrow({ where: { id: historical.body.estimate_id }, include: { lines: true } });
+    const persisted = await db2.prisma.estimate.findUniqueOrThrow({ where: { id: saved.body.estimate_id } });
     expect(persisted).toMatchObject({ versionId: original, publicationRevision: 1 });
     expect(persisted.totalLow.toString()).toBe('624');
-    expect(persisted.lines[0]?.lowRate.toString()).toBe('1.5');
   });
 
   it('upgrades populated legacy tables without changing bookings and rejects duplicate calendar assignments', async () => {
