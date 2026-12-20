@@ -1,0 +1,44 @@
+{
+  "type": "object",
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Assign once for the confirmed write and reuse unchanged on retry. Use a new ID after a correction."
+    },
+    "appointment_ref": {
+      "type": "object",
+      "properties": {
+        "appointment_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "authorization": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "appointment_id",
+        "revision",
+        "authorization"
+      ],
+      "additionalProperties": false,
+      "description": "Copy the appointment ID and revision from the verified listing and attach the grant from this call."
+    }
+  },
+  "required": [
+    "request_id",
+    "appointment_ref"
+  ],
+  "additionalProperties": false,
+  "description": "After confirming the exact authorized appointment, cancel it. Retry with the same request ID and arguments."
+}

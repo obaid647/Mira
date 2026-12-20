@@ -4,32 +4,49 @@
     "phone": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 40,
-      "description": "Verified caller information for phone."
+      "maxLength": 40
     },
     "challenge_id": {
       "type": "string",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Copy the challenge ID from access_appointments. The customer confirms the SMS link in their browser."
-    },
-    "include_appointments": {
-      "type": "boolean",
-      "description": "When submitting a challenge ID, use true for the first appointment page or false for authorization only."
+      "description": "Copy the challenge ID after the caller completes the private browser step."
     },
     "authorization": {
       "type": "string",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Copy the private verification grant returned for this call."
+      "description": "Copy the private verification grant for this call."
     },
     "after": {
       "type": "string",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Verified caller information for after."
+      "description": "Copy the next_cursor from the last verified page."
     }
   },
   "additionalProperties": false,
-  "description": "Use a phone number to request separate SMS consent and submit it again after consent. After the caller reports browser confirmation, use the challenge ID with include_appointments true or false. Use the grant with the optional cursor for later pages. Keep grants private and offer enabled staff help when verification fails."
+  "oneOf": [
+    {
+      "required": [
+        "phone"
+      ]
+    },
+    {
+      "required": [
+        "challenge_id"
+      ]
+    },
+    {
+      "required": [
+        "authorization"
+      ]
+    }
+  ],
+  "dependentRequired": {
+    "after": [
+      "authorization"
+    ]
+  },
+  "description": "Ask exactly \"May I send a verification text to the number ending in XXXX?\" and wait for an explicit yes before sending a phone. After browser confirmation, send the challenge ID to fetch page one. Send the grant and optional cursor for later pages."
 }

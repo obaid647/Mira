@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Assign once for the confirmed write and reuse unchanged on retry. Use a new ID after a correction."
+    },
+    "customer_phone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "problem_description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "customer_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "service_location": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "uniqueItems": true,
+      "description": "Copy the IDs of the offered services in the complete, confirmed scope. Omit when supplying service_query."
+    },
+    "authorization": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+      "description": "Copy the private verification grant for this call."
+    }
+  },
+  "required": [
+    "request_id",
+    "customer_phone",
+    "problem_description"
+  ],
+  "additionalProperties": false,
+  "description": "After confirming the request and approved callback number, save one lead. A manual quote or sales inquiry can be a lead. Wait for lead_recorded before saying it was saved."
+}

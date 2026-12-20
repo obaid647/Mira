@@ -6,13 +6,82 @@
       "enum": [
         "hours",
         "public_contact",
-        "marketing_email",
         "timezone",
         "appointment_types",
         "coverage_summary"
       ],
-      "description": "Omit this at startup or to refresh the business context. Select the approved field to retrieve for a specific question."
+      "description": "Select a published structured fact. Omit all arguments for startup."
+    },
+    "question": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 1000,
+      "description": "One question about a published business fact, service detail or policy."
+    },
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "uniqueItems": true,
+      "description": "Copy the IDs of the offered services in the complete, confirmed scope. Omit when supplying service_query."
+    },
+    "service_query": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 500,
+      "description": "Preserve the caller’s service wording, alternatives and negations. Omit when supplying service_ids."
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "country": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2}$"
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "postal_code": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9\\s-]*$"
+        }
+      },
+      "required": [
+        "country"
+      ],
+      "additionalProperties": false,
+      "description": "Provide caller-supplied geography and any relevant street address. Keep the same known location across tools."
+    },
+    "detail_field": {
+      "type": "string",
+      "enum": [
+        "description",
+        "inclusions",
+        "exclusions",
+        "restrictions",
+        "all"
+      ]
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "not": {
+    "required": [
+      "service_ids",
+      "service_query"
+    ]
+  },
+  "description": "Call with empty args at startup. Use the returned published facts. For a new question, send the specific question, optionally with a service selection or location, or select a structured fact."
 }

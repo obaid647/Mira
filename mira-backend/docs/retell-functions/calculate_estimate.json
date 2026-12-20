@@ -1,12 +1,6 @@
 {
   "type": "object",
   "properties": {
-    "pricing_context_id": {
-      "type": "string",
-      "format": "uuid",
-      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Copy the unexpired ID from resolve_service_request pricing section for this exact scope. Refresh it if scope, location, or publication changes."
-    },
     "service_ids": {
       "minItems": 1,
       "maxItems": 8,
@@ -16,15 +10,23 @@
         "minLength": 1,
         "maxLength": 128
       },
-      "description": "Copy the service_id from each verified resolve_service_request match relevant to this request. Do not use candidate IDs."
+      "uniqueItems": true,
+      "description": "Copy the IDs of the offered services in the complete, confirmed scope. Omit when supplying service_query."
+    },
+    "service_query": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 500,
+      "description": "Preserve the caller’s service wording, alternatives and negations. Omit when supplying service_ids."
     },
     "estimate_request_id": {
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "description": "Use one stable identifier for this calculation. Reuse it and all arguments on retry. Start a new identifier after corrections or a scope or location change."
+      "description": "Assign once for this calculation and reuse unchanged on retry."
     },
     "inputs": {
+      "default": [],
       "maxItems": 8,
       "type": "array",
       "items": {
@@ -62,9 +64,10 @@
                   "description": "Copy the caller value. Send decimals as plain strings, booleans as booleans, and explicitly unknown values as null."
                 },
                 "unit": {
-                  "description": "For a quantity, copy the configured unit only if it matches the caller’s measurement.",
+                  "description": "Use the approved unit ID when it matches the caller’s measurement. Otherwise preserve the caller’s unit wording.",
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
+                  "minLength": 1,
+                  "maxLength": 80
                 }
               },
               "required": [
@@ -76,63 +79,57 @@
           }
         },
         "required": [
-          "service_id",
           "fields"
         ],
         "additionalProperties": false
       },
-      "description": "Send only caller-provided answers using approved field IDs and units. Use decimal strings for quantities, boolean literals for yes or no, and null for explicitly unknown values. The backend calculates all prices."
+      "description": "Send caller answers with approved field IDs and actual units. For a single service, service_id on the input row may be omitted."
     },
-    "service_area": {
+    "location": {
       "type": "object",
       "properties": {
-        "location": {
-          "type": "object",
-          "properties": {
-            "country": {
-              "type": "string",
-              "pattern": "^[A-Za-z]{2}$"
-            },
-            "region": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 100
-            },
-            "city": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 100
-            },
-            "postal_code": {
-              "type": "string",
-              "maxLength": 24,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9\\s-]*$"
-            }
-          },
-          "required": [
-            "country"
-          ],
-          "additionalProperties": false
+        "country": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2}$"
         },
-        "area_token": {
+        "region": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 80
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "postal_code": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9\\s-]*$"
         }
       },
       "required": [
-        "location"
+        "country"
       ],
       "additionalProperties": false,
-      "description": "If required, copy the successful resolve_service_request coverage token and the exact confirmed location for the complete project scope."
+      "description": "Provide caller-supplied geography and any relevant street address. Keep the same known location across tools."
     }
   },
   "required": [
-    "pricing_context_id",
-    "service_ids",
-    "estimate_request_id",
-    "inputs"
+    "estimate_request_id"
   ],
   "additionalProperties": false,
-  "description": "Calculate a preliminary, non-binding range based on supplied details. If estimated, read the tax status and assumptions and say that the range may change and requires staff review before an official quote."
+  "oneOf": [
+    {
+      "required": [
+        "service_ids"
+      ]
+    },
+    {
+      "required": [
+        "service_query"
+      ]
+    }
+  ],
+  "description": "Calculate a non-binding range for verified IDs or one service query. Send caller values with their units and a stable estimate_request_id. State the returned range, tax treatment and assumptions. Use a new ID after a correction."
 }

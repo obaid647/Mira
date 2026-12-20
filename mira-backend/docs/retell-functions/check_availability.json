@@ -1,40 +1,20 @@
 {
   "type": "object",
   "properties": {
-    "service_ids": {
-      "minItems": 1,
-      "maxItems": 8,
-      "type": "array",
-      "items": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "description": "Copy the service_id from each verified resolve_service_request match relevant to this request. Do not use candidate IDs."
-    },
-    "appointment_type_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 80,
-      "description": "Use an eligible published type ID shared by the requested services."
-    },
     "date": {
       "type": "string",
       "format": "date",
-      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
-      "description": "Search this local date. Omit all date fields to find the earliest available appointment."
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
     },
     "date_from": {
       "type": "string",
       "format": "date",
-      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
-      "description": "First local date in an inclusive search range. Supply date_to as well."
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
     },
     "date_to": {
       "type": "string",
       "format": "date",
-      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
-      "description": "Last local date in an inclusive search range."
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
     },
     "period": {
       "default": "any",
@@ -44,74 +24,175 @@
         "afternoon",
         "evening",
         "any"
-      ],
-      "description": "Verified caller information for period."
+      ]
     },
-    "service_address": {
+    "service_ids": {
+      "minItems": 1,
+      "maxItems": 8,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "uniqueItems": true,
+      "description": "Copy the IDs of the offered services in the complete, confirmed scope. Omit when supplying service_query."
+    },
+    "service_query": {
       "type": "string",
-      "minLength": 1,
+      "minLength": 2,
       "maxLength": 500,
-      "description": "Verified caller information for service address."
+      "description": "Preserve the caller’s service wording, alternatives and negations. Omit when supplying service_ids."
     },
-    "service_area": {
+    "appointment_ref": {
       "type": "object",
       "properties": {
-        "location": {
-          "type": "object",
-          "properties": {
-            "country": {
-              "type": "string",
-              "pattern": "^[A-Za-z]{2}$"
-            },
-            "region": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 100
-            },
-            "city": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 100
-            },
-            "postal_code": {
-              "type": "string",
-              "maxLength": 24,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9\\s-]*$"
-            }
-          },
-          "required": [
-            "country"
-          ],
-          "additionalProperties": false
-        },
-        "area_token": {
+        "appointment_id": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 80
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "authorization": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         }
       },
       "required": [
-        "location"
+        "appointment_id",
+        "revision",
+        "authorization"
       ],
       "additionalProperties": false,
-      "description": "If required, copy the successful resolve_service_request coverage token and the exact confirmed location for the complete project scope."
+      "description": "Copy the appointment ID and revision from the verified listing and attach the grant from this call."
+    },
+    "appointment_type_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "country": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2}$"
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "postal_code": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9\\s-]*$"
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      },
+      "additionalProperties": false,
+      "description": "Provide caller-supplied geography and any relevant street address. Keep the same known location across tools."
     },
     "authorization": {
       "type": "string",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Copy the private verification grant returned for this call."
-    },
-    "appointment_id": {
-      "type": "string",
-      "format": "uuid",
-      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-      "description": "Copy the verified appointment selection from access_appointments."
+      "description": "Copy the private verification grant for this call."
     }
   },
-  "required": [
-    "service_ids"
-  ],
   "additionalProperties": false,
-  "description": "Find up to three eligible slots for the complete service scope. Omit dates for earliest, or provide date or both date_from and date_to. Copy the slot ID after selection."
+  "oneOf": [
+    {
+      "oneOf": [
+        {
+          "required": [
+            "service_ids"
+          ]
+        },
+        {
+          "required": [
+            "service_query"
+          ]
+        }
+      ],
+      "not": {
+        "required": [
+          "appointment_ref"
+        ]
+      }
+    },
+    {
+      "required": [
+        "appointment_ref"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "service_ids"
+            ]
+          },
+          {
+            "required": [
+              "service_query"
+            ]
+          },
+          {
+            "required": [
+              "appointment_type_id"
+            ]
+          },
+          {
+            "required": [
+              "location"
+            ]
+          },
+          {
+            "required": [
+              "authorization"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "dependentRequired": {
+    "date_from": [
+      "date_to"
+    ],
+    "date_to": [
+      "date_from"
+    ]
+  },
+  "not": {
+    "anyOf": [
+      {
+        "required": [
+          "date",
+          "date_from"
+        ]
+      },
+      {
+        "required": [
+          "date",
+          "date_to"
+        ]
+      }
+    ]
+  },
+  "description": "Find up to three local slots for one new service selection or an authorized appointment reference. Omit dates to find the earliest choice. Keep the returned slot ID and spoken time together."
 }
