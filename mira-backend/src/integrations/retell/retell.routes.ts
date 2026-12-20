@@ -39,7 +39,7 @@ export function retellRoutes(env: Env, store: Store, calendar: Calendar, appoint
       await assertCurrent(business);
       return res.json(information);
     }
-    const { result, gaps } = await businessDetails(store, business, args, now());
+    const { result, gaps } = await businessDetails(store, business, args, now(), !!pricing, !!env.AREA_TOKEN_SECRET);
     if (gaps.length) await lock.withBusinessLock(business.id, async assertHeld => {
       await assertCurrent(business);
       for (const gap of gaps) {

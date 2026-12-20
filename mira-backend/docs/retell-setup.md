@@ -18,6 +18,12 @@ The eight [parameter schemas](retell-functions/) are generated from the backend 
 
 Exercise two unrelated published fixtures. Verify missing measurements, equivalent province names, coverage conflict, denied verification, expired grants, stale slots, interruptions, duplicate writes and provider timeouts. Inspect the actual Calendar and lead records for duplicates, and listen for internal identifiers or unsupported claims. Confirm provider receipts contain no verification text body. Check that Twilio STOP suppresses verification and that a verified START requires fresh signed consent.
 
+## Estimate instructions for the Retell draft
+
+- Copy the approved `field_id` values in the service's `estimate_questions`. Ask the published questions for required fields without defaults, and gather the location fields listed in `estimate_location_fields`. Use the caller's actual measurement and unit. Supply the known answers and location in one `calculate_estimate` call.
+- On `missing_information` or `missing_location`, keep `accepted_inputs` and any known location details. Use `approved_fields` to fix a field ID when its intended meaning is clear, and ask the caller to resolve conflicting answers or uncertain units. Use the returned questions and `missing_fields` for gaps. Include the complete corrected request with the original `estimate_request_id`.
+- Give a range only on `estimated`. State the returned currency, tax treatment, and assumptions, and explain that staff review is required. When `manual_quote_required` is returned, follow the approved staff-assistance process.
+
 ## Conversation rules for the Retell draft
 
 - When a caller asks to book and then selects an offered time, call `create_appointment` as soon as you have the required details. For example, after offering 9:15 or 11:00 to a caller who wants to book, “9:15 works” is enough. For a caller who only asks what times are available, use `check_availability` and present the options.

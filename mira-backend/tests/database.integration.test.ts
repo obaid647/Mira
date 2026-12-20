@@ -569,7 +569,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
       const versionId = await publish(businessId, batch);
       const startup = (await send(businessId, 'get_business_information').expect(200)).body;
       expect(startup.capabilities.estimates).toBe(enabled);
-      return versionId;
+      return { versionId, startup };
     };
     const match = async (businessId: string, query: string) => {
       const { body } = await send(businessId, 'get_business_information', { service_query: query }).expect(200);
@@ -581,6 +581,11 @@ describe('Real PostgreSQL migrations and concurrency', () => {
 
   const estimateLocation = { country: 'CA', region: 'ON', city: 'Example City' };
   const wallInput = { fields: [{ field_id: 'wall_area', value: '416', unit: 'sq_ft_wall' }] };
+  const startupService = (startup: { services: { service_id: string; estimate_questions?: { field_id: string }[] }[] }, fieldId: string) => {
+    const result = startup.services.find(service => service.estimate_questions?.some(field => field.field_id === fieldId));
+    expect(result).toBeDefined();
+    return result!;
+  };
 
   it('upgrades populated Phase 3 bookings and estimates with the committed migrations', async () => {
     const h = pricingHarness(), id = 'upgrade-painting';
@@ -595,32 +600,102 @@ describe('Real PostgreSQL migrations and concurrency', () => {
 
   it('calculates in one call, handles missing units and reuses a normalized Canadian location', async () => {
     const h = pricingHarness(), id = 'estimate-direct';
-    await h.setup(id, 'painting', true, 'Cambridge');
-    const args = { service_query: 'walls', estimate_request_id: 'direct', location: { ...estimateLocation, city: 'Cambridge' },
-      inputs: [wallInput] };
-    await h.send(id, 'calculate_estimate', { ...args, inputs: [{ fields: [{ field_id: 'wall_area', value: '416' }] }] }).expect(200)
-      .expect(({ body }) => expect(body).toMatchObject({ status: 'missing_information', fields: [{ issue: 'invalid_unit' }] }));
+    const { startup } = await h.setup(id, 'painting', true, 'Cambridge');
+    const walls = startupService(startup, 'wall_area');
+    expect(walls).toMatchObject({ estimate_location_fields: ['country', 'region', 'city'], estimate_questions: [
+      { field_id: 'wall_area', label: 'Paintable wall area', input_type: 'number', question: 'What is the paintable wall area?',
+        unit: 'sq_ft_wall', required: true, has_approved_default: false },
+      { field_id: 'prep', input_type: 'enum', allowed_values: ['standard', 'extra'], required: false, has_approved_default: true },
+    ] });
+    const args = { service_ids: [walls.service_id], estimate_request_id: 'direct', location: { ...estimateLocation, city: 'Cambridge' },
+      inputs: [{ fields: [{ field_id: walls.estimate_questions![0]!.field_id, value: '416', unit: 'ft²' }] }] };
     const result = await h.send(id, 'calculate_estimate', args).expect(200);
     expect(estimateResponse.parse(result.body)).toMatchObject({ status: 'estimated', total_low: '624.00', total_high: '1040.00',
       currency: 'CAD', tax_status: 'excluded', non_binding: true, requires_staff_review: true });
     expect(result.body).not.toHaveProperty('pricing_context_id');
+    const saved = await db1.prisma.estimate.findUniqueOrThrow({ where: { id: result.body.estimate_id } });
+    expect(saved.rawInputs).toMatchObject([{ fields: [{ field_id: 'wall_area', value: '416', unit: 'ft²' }] }]);
+    expect(saved.resolvedInputs).toMatchObject([{ fields: [
+      { field_id: 'wall_area', value: '416', unit: 'sq_ft_wall', origin: 'caller' }, { field_id: 'prep', value: 'standard', origin: 'approved_default' },
+    ] }]);
+    await h.send(id, 'calculate_estimate', { ...args, estimate_request_id: 'missing-unit', inputs: [{ fields: [{ field_id: 'wall_area', value: '416' }] }] }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'missing_information', fields: [{ issue: 'invalid_unit' }] }));
     await h.send(id, 'calculate_estimate', { ...args, location: { ...args.location, region: 'Ontario' } }).expect(200)
       .expect(({ body }) => expect(body).toEqual(result.body));
     await h.send(id, 'calculate_estimate', { ...args, location: { ...args.location, city: 'Outside' }, estimate_request_id: 'different' })
       .expect(200).expect(({ body }) => expect(body.status).toBe('unsupported_location'));
-    await h.send(id, 'calculate_estimate', { ...args, service_query: 'walls or cabinets', estimate_request_id: 'ambiguous' })
+    await h.send(id, 'calculate_estimate', { ...args, service_ids: undefined, service_query: 'walls or cabinets', estimate_request_id: 'ambiguous' })
       .expect(200).expect(({ body }) => expect(body).toMatchObject({ status: 'clarify_service', candidates: expect.any(Array) }));
+  });
+
+  it('returns approved corrections for unknown fields and units and preserves valid inputs across retries', async () => {
+    const h = pricingHarness(), id = 'estimate-input-corrections';
+    const { startup } = await h.setup(id, 'painting');
+    const cabinets = startupService(startup, 'door_count');
+    const args = { service_ids: [cabinets.service_id], location: estimateLocation, estimate_request_id: 'corrected' };
+    const door = { field_id: 'Cabinet doors', value: '2', unit: 'door' };
+    const badDrawer = { field_id: 'drawer measurement?', value: '3', unit: 'box' };
+    const unknown = (await h.send(id, 'calculate_estimate', { ...args, inputs: [{ fields: [door, badDrawer] }] }).expect(200)).body;
+    expect(estimateResponse.parse(unknown)).toMatchObject({ status: 'missing_information', fields: expect.arrayContaining([
+      expect.objectContaining({ issue: 'unknown_field', submitted_field_id: badDrawer.field_id, input_index: 0, field_index: 1 }),
+      expect.objectContaining({ issue: 'missing', field_id: 'drawer_count' }),
+    ]), approved_fields: [{ service_id: cabinets.service_id, fields: cabinets.estimate_questions }],
+      accepted_inputs: [{ service_id: cabinets.service_id, fields: [{ ...door, field_id: 'door_count' }] }],
+    });
+    const correction = { ...badDrawer, field_id: 'drawer_count' };
+    const badUnit = (await h.send(id, 'calculate_estimate', { ...args, inputs: [{ service_id: cabinets.service_id,
+      fields: [...unknown.accepted_inputs[0].fields, correction] }] }).expect(200)).body;
+    expect(estimateResponse.parse(badUnit)).toMatchObject({ status: 'missing_information', fields: [{ issue: 'invalid_unit',
+      field_id: 'drawer_count', unit: 'drawer', submitted_unit: 'box', question: 'How many drawer fronts?' }], accepted_inputs: unknown.accepted_inputs });
+    expect(await db1.prisma.estimate.count()).toBe(0);
+    expect(await db1.prisma.pricingContext.count()).toBe(0);
+    await h.send(id, 'calculate_estimate', { ...args, inputs: [{ service_id: cabinets.service_id,
+      fields: [...badUnit.accepted_inputs[0].fields, { ...correction, unit: 'drawer' }] }] }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'estimated', total_low: '350.00', total_high: '620.00' }));
+  });
+
+  it('reports field conflicts and missing locations without dropping another valid answer', async () => {
+    const h = pricingHarness(), id = 'estimate-location-corrections';
+    const { startup } = await h.setup(id, 'painting');
+    const cabinets = startupService(startup, 'door_count');
+    const drawer = { field_id: 'drawer_count', value: '3', unit: 'drawer' };
+    const door = { field_id: 'door_count', value: '2', unit: 'door' };
+    const args = { service_ids: [cabinets.service_id], estimate_request_id: 'location' };
+    await h.send(id, 'calculate_estimate', { ...args, inputs: [{ fields: [door, drawer] }] }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'missing_location', missing_fields: ['country'], fields: [],
+        accepted_inputs: [{ service_id: cabinets.service_id, fields: [door, drawer] }],
+      }));
+    const inputs = [{ fields: [door, drawer, { ...door, field_id: 'Cabinet doors', value: '4' }] }];
+    const noCountry = (await h.send(id, 'calculate_estimate', { ...args, inputs, location: { region: 'ON' } }).expect(200)).body;
+    expect(estimateResponse.parse(noCountry)).toMatchObject({ status: 'missing_location', missing_fields: ['country'],
+      fields: [{ issue: 'duplicate_field', field_id: 'door_count' }],
+      accepted_inputs: [{ service_id: cabinets.service_id, fields: [drawer] }],
+    });
+    const noCity = (await h.send(id, 'calculate_estimate', { ...args, location: { country: 'CA', region: 'ON' },
+      inputs: [{ fields: [...noCountry.accepted_inputs[0].fields, door, { ...door, field_id: 'Cabinet doors' }] }],
+    }).expect(200)).body;
+    expect(estimateResponse.parse(noCity)).toMatchObject({ status: 'missing_location', missing_fields: ['city'], fields: [],
+      accepted_inputs: [{ service_id: cabinets.service_id, fields: [door, drawer] }],
+    });
+    expect(await db1.prisma.estimate.count()).toBe(0);
+    await h.send(id, 'calculate_estimate', { ...args, location: estimateLocation, inputs: noCity.accepted_inputs }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'estimated', total_low: '350.00', total_high: '620.00' }));
   });
 
   it('prices whole projects, records provenance and deduplicates identical concurrent calculations', async () => {
     const h = pricingHarness(), id = 'estimate-project';
-    const versionId = await h.setup(id, 'painting');
+    const { versionId } = await h.setup(id, 'painting');
     const walls = (await h.match(id, 'walls')).service_ids[0]!;
     const cabinets = (await h.match(id, 'cupboards')).service_ids[0]!;
     const args = { service_ids: [walls, cabinets], location: estimateLocation, estimate_request_id: 'project',
       inputs: [{ service_id: walls, ...wallInput }, { service_id: cabinets, fields: [
         { field_id: 'door_count', value: '2', unit: 'door' }, { field_id: 'drawer_count', value: '3', unit: 'drawer' },
       ] }] };
+    await h.send(id, 'calculate_estimate', { ...args, inputs: [wallInput, { ...args.inputs[1], service_id: 'unselected' }] }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'missing_information', fields: expect.arrayContaining([
+        expect.objectContaining({ issue: 'service_required', input_index: 0 }),
+        expect.objectContaining({ issue: 'invalid_service', service_id: 'unselected', input_index: 1 }),
+      ]), accepted_inputs: [] }));
     const [first, second] = await Promise.all([
       h.send(id, 'calculate_estimate', args).expect(200),
       h.send(id, 'calculate_estimate', { ...args, service_ids: [...args.service_ids].reverse(), inputs: [...args.inputs].reverse() }, { app: h.peer }).expect(200),
@@ -661,7 +736,7 @@ describe('Real PostgreSQL migrations and concurrency', () => {
 
   it('rolls back failed estimate writes and preserves published estimate history', async () => {
     const h = pricingHarness(), id = 'estimate-publication';
-    const original = await h.setup(id, 'painting');
+    const { versionId: original } = await h.setup(id, 'painting');
     const args = { service_query: 'walls', location: estimateLocation, estimate_request_id: 'historical', inputs: [wallInput] };
     const table = '"' + schema + '"."EstimateLine"';
     await admin!.query('ALTER TABLE ' + table + ' ADD CONSTRAINT "test_fail_price_write" CHECK ("rateId" <> \'R001\') NOT VALID');

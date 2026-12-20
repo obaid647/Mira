@@ -8,9 +8,8 @@ export const retellContract = {
     example: {},
   },
   calculate_estimate: {
-    description: 'Calculate a non-binding range for verified IDs or one service query. Send caller values with their units and a stable estimate_request_id. State the returned range, tax treatment and assumptions. Use a new ID after a correction.',
-    example: { service_ids: ['VERIFIED_SERVICE_ID'], estimate_request_id: 'estimate-1',
-      inputs: [{ fields: [{ field_id: 'quantity', value: '1.5', unit: 'hour' }] }] },
+    description: 'Calculate a non-binding range for verified IDs or one service query. Use the approved field IDs and questions from business information. Gather the listed location fields first and send the caller’s values and units. For missing_information or missing_location, use the approved corrections, keep valid answers and known location, and resend the full request with the same estimate_request_id. Report a range only on estimated.',
+    example: { service_ids: ['VERIFIED_SERVICE_ID'], estimate_request_id: 'estimate-1', inputs: [] },
   },
   check_availability: {
     description: 'Find up to three local slots for one new service selection or an authorized appointment reference. Omit dates to find the earliest choice. Keep the returned slot ID and spoken time together. An availability inquiry only calls this search.',

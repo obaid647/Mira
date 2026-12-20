@@ -69,6 +69,8 @@ For a fixed charge, leave quantity and unit blank. For variable charges, keep ea
 
 Use `required_value_for_estimate` to require a particular valid caller answer, such as `true` on a boolean scope check. Such a field must be required and have an empty default. Use `nonzero_group` on two or more required numeric fields for the same service when at least one quantity must be positive. An adjustment trigger needed for a current rate must be known before calculation. Fields and questions should contain caller-facing data. Keep private notes and operational instructions in operator material.
 
+Retell uses the published field ID and can resolve an unambiguous match to the field's label. Use distinct labels for different quantities within a service. For square-foot and square-metre measurements, use `sq_ft` or `sq_m` with an optional underscore qualifier such as `sq_ft_wall`. Once the field is identified, Mira accepts equivalent names and symbols for the base unit, including `ft²` and `m²`. Supply the exact published ID for custom units.
+
 Import a new version with approved pricing settings to enable estimates on older publications. If a policy, rate, or eligibility decision is incomplete, Mira offers staff assessment. Configuration requiring customer verification uses staff assistance until that verification workflow is available.
 
 ## Word v1 template

@@ -23,7 +23,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "description": "Assign once for this calculation and reuse unchanged on retry."
+      "description": "Reuse this ID while correcting an incomplete request and on identical retries. Use a new ID for changes to a saved estimate."
     },
     "inputs": {
       "default": [],
@@ -45,17 +45,23 @@
               "properties": {
                 "field_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Copy the exact field ID from the approved pricing fields for this service."
                 },
                 "value": {
                   "anyOf": [
                     {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 200
-                    },
-                    {
-                      "type": "boolean"
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
                     },
                     {
                       "type": "null"
@@ -83,7 +89,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "Send caller answers with approved field IDs and actual units. For a single service, service_id on the input row may be omitted."
+      "description": "Copy approved field IDs and send the caller’s actual values and units. Include the complete set of valid answers on retry. For multiple services, include service_id on every input row."
     },
     "location": {
       "type": "object",
@@ -108,9 +114,6 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9\\s-]*$"
         }
       },
-      "required": [
-        "country"
-      ],
       "additionalProperties": false,
       "description": "Provide caller-supplied geography and any relevant street address. Keep the same known location across tools."
     }
@@ -131,5 +134,5 @@
       ]
     }
   ],
-  "description": "Calculate a non-binding range for verified IDs or one service query. Send caller values with their units and a stable estimate_request_id. State the returned range, tax treatment and assumptions. Use a new ID after a correction."
+  "description": "Calculate a non-binding range for verified IDs or one service query. Use the approved field IDs and questions from business information. Gather the listed location fields first and send the caller’s values and units. For missing_information or missing_location, use the approved corrections, keep valid answers and known location, and resend the full request with the same estimate_request_id. Report a range only on estimated."
 }

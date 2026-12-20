@@ -64,7 +64,7 @@ export function checkCoverage(business: Business, services: Service[], location?
   if (!areas?.length || !services.length || services.some(service => !service.profile)) {
     return { status: 'unavailable' as const, sources: [] };
   }
-  if (!location) return { status: 'missing_location' as const, missing_fields: ['country'], sources: [] };
+  if (!location) return { status: 'missing_location' as const, missing_fields: ['country' as const], sources: [] };
   const results = services.map(service => evaluateCoverage(areas, service.profile!.externalId, location));
   const sources = results.flatMap(result => result.sources);
   if (results.some(result => result.status === 'conflict')) return { status: 'conflict' as const, sources };

@@ -10,10 +10,10 @@ import { resolveScope } from '../services/service-scope.js';
 import { serviceIds } from '../services/service.schema.js';
 import { currencyScale } from './decimal.js';
 import { calculatePrice } from './pricing.engine.js';
-import { typedValue, validateInputs, type PricingScope } from './pricing.inputs.js';
-import { selectRates, type PublishedPricing } from './pricing.policy.js';
+import { describePricingField, validateInputs, type PricingScope } from './pricing.inputs.js';
+import { estimatesAvailable, selectRates, type PublishedPricing } from './pricing.policy.js';
 import type { PricingBinding, PricingRepository } from './pricing.repository.js';
-import { estimateAssumption, type CalculateEstimateInput, type EstimateAssumption,
+import { estimateAssumption, type CalculateEstimateInput, type EstimateAssumption, type estimateLocationField,
   type estimateResponse } from './pricing.schema.js';
 import { z } from 'zod';
 
@@ -79,13 +79,24 @@ function materialsAssumptions(scopes: PricingScope[]): EstimateAssumption[] {
   });
 }
 
-export function estimateQuestions(business: Business, service: Service, now: Date) {
-  const pricing = business.publication?.pricing;
-  if (!pricing?.enabled || pricing.verificationRequired || !service.profile?.estimatesEnabled
-    || service.profile.manualQuoteRequired) return [];
+export function estimateRequirements(business: Business, service: Service, now: Date, areaAvailable: boolean) {
+  const publication = business.publication;
   const date = DateTime.fromJSDate(now, { zone: business.timezone }).toISODate()!;
-  return scopedPricing(pricing, [service], date)?.[0]?.fields.filter(field => field.collect && field.approved_default === undefined)
-    .map(field => ({ field_id: field.field_id, question: field.question, unit: field.unit, allowed_values: field.allowed_values })) ?? [];
+  if (!publication?.pricing || !estimatesAvailable(business, [service], date, areaAvailable)) return;
+  const scope = scopedPricing(publication.pricing, [service], date)?.[0];
+  if (!scope) return;
+  const estimate_location_fields: z.output<typeof estimateLocationField>[] = [];
+  if (publication.serviceAreaCheck) {
+    const rules = publication.areas.filter(rule => rule.supported
+      && (!rule.service_ids.length || rule.service_ids.includes(service.profile!.externalId)));
+    estimate_location_fields.push('country');
+    if (rules.length) {
+      if (rules.every(rule => rule.region)) estimate_location_fields.push('region');
+      if (rules.every(rule => rule.city)) estimate_location_fields.push('city');
+      if (rules.every(rule => rule.postal_prefix)) estimate_location_fields.push('postal_code');
+    }
+  }
+  return { fields: scope.fields.map(describePricingField), estimate_location_fields };
 }
 
 export class PricingService {
@@ -114,9 +125,9 @@ export class PricingService {
     const binding = this.binding(business, call);
     const info = metadata(business);
     const pricing = business.publication?.pricing;
-    const location = args.location && normalizeLocation(args.location);
+    const location = args.location?.country ? normalizeLocation({ ...args.location, country: args.location.country }) : undefined;
     const identity = fingerprint({
-      service_ids: args.service_ids && [...args.service_ids].sort(), service_query: args.service_query, location,
+      service_ids: args.service_ids && [...args.service_ids].sort(), service_query: args.service_query, location: location ?? args.location,
       inputs: args.inputs.map(row => ({ ...row, fields: [...row.fields].sort((a, b) => a.field_id.localeCompare(b.field_id)) }))
         .sort((a, b) => (a.service_id ?? '').localeCompare(b.service_id ?? '')),
     });
@@ -146,17 +157,27 @@ export class PricingService {
         const local = DateTime.fromJSDate(now, { zone: business.timezone });
         const date = local.toISODate()!;
         const area = business.publication?.serviceAreaCheck ? checkCoverage(business, services, location) : undefined;
-        if (area?.status === 'missing_location') return { ...info, status: 'missing_location', missing_fields: area.missing_fields };
         if (area?.status === 'conflict') return { ...info, status: 'coverage_conflict', reason: 'conflicting_coverage_rules' };
         if (area?.status === 'unsupported') return { ...info, status: 'unsupported_location', reason: 'outside_service_area' };
         if (area?.status === 'unavailable' || (area && !this.areaSecret)) return manual(info, 'coverage_unavailable', ids);
-        const areaFingerprint = area && location ? pricingAreaFingerprint(this.areaSecret!, business.id, call.callId, location) : null;
         const scopes = scopedPricing(pricing, services, date);
         if (!scopes) return manual(info, 'missing_or_conflicting_rates_or_inputs', ids);
-        const inputs = args.inputs.map(row => ({ ...row, service_id: row.service_id ?? (ids.length === 1 ? ids[0]! : '') }));
-        const validated = validateInputs(scopes, inputs);
+        const validated = validateInputs(scopes, args.inputs);
         if (validated.manual.length) return manual(info, 'inputs_require_staff_assessment', validated.manual);
-        if (validated.issues.length) return { ...info, status: 'missing_information', fields: validated.issues };
+        if (area?.status === 'missing_location' || validated.issues.length) {
+          const feedback = {
+            ...info, fields: validated.issues,
+            approved_fields: scopes.map(scope => ({ service_id: scope.service.id, name: scope.service.name,
+              fields: scope.fields.map(describePricingField) })),
+            accepted_inputs: validated.resolved.map(row => ({ service_id: row.service_id,
+              fields: row.fields.filter(field => field.origin === 'caller').map(({ field_id, value, unit }) => ({ field_id, value, unit })),
+            })).filter(row => row.fields.length),
+          };
+          return area?.status === 'missing_location'
+            ? { ...feedback, status: 'missing_location', missing_fields: area.missing_fields }
+            : { ...feedback, status: 'missing_information' };
+        }
+        const areaFingerprint = area && location ? pricingAreaFingerprint(this.areaSecret!, business.id, call.callId, location) : null;
         const calculated = calculatePrice(pricing.policy, scopes, validated.resolved);
         if (!calculated) return manual(info, 'calculation_requires_staff_assessment', ids);
         const assumptions = [...validated.assumptions, ...materialsAssumptions(scopes)];
@@ -167,7 +188,8 @@ export class PricingService {
         const context = await session.createContext({ pricingDate: date, areaFingerprint, expiresAt, createdAt: now }, ids);
         const estimate = await session.createEstimate({
           contextId: context.id, requestId: args.estimate_request_id, fingerprint: identity, createdAt: now,
-          rawInputs: json(inputs), resolvedInputs: json(validated.resolved), assumptions: json(assumptions),
+          rawInputs: json(args.inputs.map(row => ({ ...row, service_id: row.service_id ?? ids[0]! }))),
+          resolvedInputs: json(validated.resolved), assumptions: json(assumptions),
           sources: json({ workbook_sha256: pricing.workbookSha256, configuration_version: pricing.label, rows: sources }),
           policy: json({ ...pricing.policy, pricing_date: date, calculation_version: 1, audit: calculated.audit }),
           currency: pricing.policy.currency, taxStatus: pricing.policy.estimate_tax_policy,

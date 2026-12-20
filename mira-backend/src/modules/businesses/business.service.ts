@@ -5,7 +5,7 @@ import { businessConfigSchema } from './business.schema.js';
 import { publicationMetadata, requirePublication } from '../configuration/configuration.policy.js';
 import { checkCoverage, normalizeLocation } from '../service-area/coverage.js';
 import { estimatesAvailable } from '../pricing/pricing.policy.js';
-import { estimateQuestions } from '../pricing/pricing.service.js';
+import { estimateRequirements } from '../pricing/pricing.service.js';
 import { resolveScope, type ServiceSelection } from '../services/service-scope.js';
 import { serviceDetails, type serviceDetailFields } from '../services/service.service.js';
 import type { ServiceLocation } from '../service-area/coverage.js';
@@ -37,11 +37,15 @@ export async function businessInformation(store: Store, b: Business, now: () => 
     && services.some(s=>s.active && s.profile?.appointmentTypeIds?.includes(t.appointment_type_id)));
   const publicContact = contact(b);
   const catalogue = services.filter(service => service.active);
-  const listed: { service_id: string; name: string; estimate_questions?: ReturnType<typeof estimateQuestions> }[] = [];
+  const canCheckArea = areaAvailable && !!areaSecret;
+  type Requirements = NonNullable<ReturnType<typeof estimateRequirements>>;
+  const listed: { service_id: string; name: string; estimate_questions?: Requirements['fields'];
+    estimate_location_fields?: Requirements['estimate_location_fields'] }[] = [];
   let remaining = 8_000;
   for (const service of catalogue) {
-    const estimate_questions = pricingInstalled ? estimateQuestions(b, service, localTime.toJSDate()) : [];
-    const summary = { service_id: service.id, name: service.name, ...(estimate_questions.length ? { estimate_questions } : {}) };
+    const requirements = pricingInstalled ? estimateRequirements(b, service, localTime.toJSDate(), canCheckArea) : undefined;
+    const summary = { service_id: service.id, name: service.name,
+      estimate_questions: requirements?.fields, estimate_location_fields: requirements?.estimate_location_fields };
     const bytes = Buffer.byteLength(JSON.stringify(summary)) + 1;
     if (listed.length >= 25 || bytes > remaining) break;
     listed.push(summary);
@@ -54,7 +58,7 @@ export async function businessInformation(store: Store, b: Business, now: () => 
       appointment_booking: bookableTypes.length > 0,
       direct_booking: bookableTypes.some(t => t.purpose === 'direct'),
       lead_capture: publication.leadCapture,
-      estimates: pricingInstalled && estimatesAvailable(b, services, localTime.toISODate()!, areaAvailable && !!areaSecret),
+      estimates: pricingInstalled && estimatesAvailable(b, services, localTime.toISODate()!, canCheckArea),
       knowledge_search: knowledgeSearch, customer_verification: customerVerification,
       verification_required: publication.verificationRequired,
       service_area_check: publication.serviceAreaCheck,
@@ -95,7 +99,8 @@ type InformationRequest = ServiceSelection & {
   fact?: BusinessFact; question?: string; detail_field?: typeof serviceDetailFields[number] | 'all'; location?: ServiceLocation;
 };
 
-export async function businessDetails(store: Store, business: Business, args: InformationRequest, now: Date) {
+export async function businessDetails(store: Store, business: Business, args: InformationRequest, now: Date,
+  pricingInstalled = false, areaAvailable = false) {
   const gaps: KnowledgeGap[] = [];
   if (args.fact) {
     const result = businessFact(business, args.fact);
@@ -128,10 +133,13 @@ export async function businessDetails(store: Store, business: Business, args: In
       }
     }
   }
+  const estimate_questions = pricingInstalled && !args.question && !args.location ? services.flatMap(service => {
+    const requirements = estimateRequirements(business, service, now, areaAvailable && version.areas.length > 0);
+    return requirements ? [{ service_id: service.id, ...requirements }] : [];
+  }) : [];
   return {
     result: { ...publicationMetadata(business), ...selection?.match, coverage, knowledge: answer, details,
-      estimate_questions: services.filter(() => !args.question && !args.location)
-        .map(service => ({ service_id: service.id, fields: estimateQuestions(business, service, now) })),
+      estimate_questions,
     },
     gaps,
   };

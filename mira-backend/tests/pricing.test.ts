@@ -98,6 +98,53 @@ describe('Approved quote input validation', () => {
     if (value === '0') expect(calculatePrice(policy, [pricingScope()], result.resolved)?.amounts.totalHigh).toBe('0.00');
   });
 
+  it.each([
+    ['sq_ft_wall', 'square feet'], ['sq_ft_wall', 'ft²'], ['sq_m_surface', 'm^2'], ['hour', 'hours'],
+  ])('resolves an approved label and matches %s to the equivalent unit %s', (unit, submittedUnit) => {
+    const scope = pricingScope([{ ...rate, unit }], [{ ...field, label: 'Measured Quantity', unit }]);
+    const result = validateInputs([scope], [{ fields: [{ field_id: 'measured-quantity', value: '4.50', unit: submittedUnit }] }]);
+    expect(result.issues).toEqual([]);
+    expect(result.resolved[0]?.fields).toEqual([{ field_id: 'qty', value: '4.5', unit, origin: 'caller' }]);
+  });
+
+  it.each(['m²', 'sq_ft_floor'])('requires correction for %s on a square-foot wall field', unit => {
+    const scope = pricingScope([rate], [{ ...field, unit: 'sq_ft_wall' }]);
+    const result = validateInputs([scope], answer('2', unit));
+    expect(result.issues).toMatchObject([{ issue: 'invalid_unit', unit: 'sq_ft_wall', submitted_unit: unit, question: field.question }]);
+    expect(result.resolved[0]?.fields).toEqual([]);
+  });
+
+  it('requires the exact identifier for a custom unit', () => {
+    const scope = pricingScope([rate], [{ ...field, unit: 'box-2.5' }]);
+    expect(validateInputs([scope], answer('2', 'box-2.5')).issues).toEqual([]);
+    expect(validateInputs([scope], answer('2', 'box_2-5')).issues).toMatchObject([{ issue: 'invalid_unit' }]);
+  });
+
+  it('reports ambiguous and unknown labels and gives exact canonical IDs priority', () => {
+    const scope = pricingScope([rate], [field, { ...field, field_id: 'other_qty', label: 'quantity', collect: false }]);
+    const { issues } = validateInputs([scope], [{ fields: [
+      { field_id: 'quantity', value: '2', unit: 'item' }, { field_id: 'invented?', value: '3', unit: 'item' },
+    ] }]);
+    expect(issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ issue: 'ambiguous_field', submitted_field_id: 'quantity', candidate_field_ids: ['qty', 'other_qty'] }),
+      expect.objectContaining({ issue: 'unknown_field', submitted_field_id: 'invented?', input_index: 0, field_index: 1 }),
+    ]));
+    expect(validateInputs([scope], answer('2')).issues).toEqual([]);
+  });
+
+  it('accepts equivalent duplicates once and rejects conflicting duplicates across rows', () => {
+    const scope = pricingScope([{ ...rate, unit: 'hour' }], [{ ...field, unit: 'hour' }]);
+    const duplicate = (value: string) => ({ service_id: 'service', fields: [{ field_id: 'Quantity', value, unit: 'hr' }] });
+    const equal = validateInputs([scope], [...answer('2', 'hour'), duplicate('2.00')]);
+    expect(equal.issues).toEqual([]);
+    expect(equal.resolved[0]?.fields).toHaveLength(1);
+    const conflict = validateInputs([scope], [...answer('2', 'hour'), duplicate('3')]);
+    expect(conflict.issues).toMatchObject([{ issue: 'duplicate_field', field_id: 'qty', submitted_fields: [
+      { input_index: 0, field_index: 0 }, { input_index: 1, field_index: 0 },
+    ] }]);
+    expect(conflict.resolved[0]?.fields).toEqual([]);
+  });
+
   it('routes a confirmed value outside the approved bounds to staff', () => {
     const result = validateInputs([pricingScope()], answer('10001'));
     expect(result.issues).toEqual([]);

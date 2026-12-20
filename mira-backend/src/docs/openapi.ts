@@ -9,7 +9,7 @@ import { retellArguments, type RetellFunction } from '../integrations/retell/ret
 import { webhookPayloadSchema } from '../modules/calls/call.webhook.js';
 import { managementPaths, managementSchemas } from './management.openapi.js';
 import { businessFacts } from '../modules/businesses/business.service.js';
-import { estimateResponse } from '../modules/pricing/pricing.schema.js';
+import { approvedEstimateField, estimateLocationField, estimateResponse } from '../modules/pricing/pricing.schema.js';
 
 const ref = (name: string) => ({ $ref: '#/components/schemas/' + name });
 const jsonResponse = (name: string, description: string) => ({
@@ -30,7 +30,6 @@ const factValue = z.union([hoursSchema, z.object(publicContact), z.string(), z.a
   location: z.enum(['on_site', 'at_business', 'remote']), duration_minutes: z.number().int(),
 }))]).nullable();
 const serviceChoice = z.object({ service_id: z.string(), name: z.string() });
-const estimateQuestion = z.object({ field_id: z.string(), question: z.string(), unit: z.string().optional(), allowed_values: z.array(z.string()) });
 const knowledgeResultStatus = z.enum(['verified', 'missing', 'conflict']);
 const knowledgeSource = z.object({ question_id: z.string(), section: z.string(), paragraph: z.number().int().positive() });
 
@@ -40,7 +39,9 @@ const knowledgeResult = z.object({ ...publication, status: z.enum(['verified', '
 const businessResult = z.union([
   z.object({
     ...publication, name: z.string(), ...publicContact, timezone: z.string(), operating_hours: hoursSchema,
-    current_local_time: z.iso.datetime({ offset: true }), services: z.array(serviceChoice.extend({ estimate_questions: z.array(estimateQuestion).optional() })),
+    current_local_time: z.iso.datetime({ offset: true }), services: z.array(serviceChoice.extend({
+      estimate_questions: z.array(approvedEstimateField).optional(), estimate_location_fields: z.array(estimateLocationField).optional(),
+    })),
     service_count: z.number().int(), services_truncated: z.boolean(),
     capabilities: z.object({
       appointment_booking: z.boolean(), direct_booking: z.boolean(), lead_capture: z.boolean(), estimates: z.boolean(),
@@ -61,7 +62,8 @@ const businessResult = z.union([
       status: z.enum(['verified', 'missing']), facts: z.array(z.object({ field: z.string(), value: z.string().nullable() })),
       sources: workbookSources,
     })) }).optional(),
-    estimate_questions: z.array(z.object({ service_id: z.string(), fields: z.array(estimateQuestion) })).optional(),
+    estimate_questions: z.array(z.object({ service_id: z.string(), fields: z.array(approvedEstimateField),
+      estimate_location_fields: z.array(estimateLocationField) })).optional(),
   }),
 ]);
 
