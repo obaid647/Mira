@@ -35,7 +35,7 @@ const descriptions: Record<string, string> = {
 
 const toolDescriptions: Partial<Record<keyof typeof retellArguments, string>> = {
   ...Object.fromEntries(Object.entries({ ...appointmentContract, ...communicationsContract }).map(([name,s])=>[name,s.description])),
-  resolve_service_request: 'Match the original service query once. Request only the needed details, coverage, or pricing. Use verified IDs only for a focused detail or coverage follow-up.',
+  resolve_service_request: 'Send either service_query to identify the requested work or service_ids from matches for the confirmed scope. Reuse those IDs for coverage, estimates, bookings, and information with detail_field. Clarify partial or ambiguous scope before estimating or booking.',
   search_business_knowledge: 'Look up one specific approved policy question. Mira records missing, conflicting, or unavailable answers.',
   calculate_estimate: 'Calculate a preliminary, non-binding range based on supplied details. If estimated, read the tax status and assumptions and say that the range may change and requires staff review before an official quote.',
 };

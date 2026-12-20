@@ -107,9 +107,13 @@ describe('Interactive API documentation', () => {
     }
     expect(calendar.inserts).toBe(0);
     await send('get-business-information').expect(200);
-    const matched = await send('resolve-service-request', { service_query: 'pipe repair' }).expect(200);
-    expect(matched.body.matches[0].service_id).toBe('pipe-repair');
+    const matched = await signedTool(app, 'resolve_service_request', {
+      purpose: 'information', service_query: 'pipe repair', detail_field: 'inclusions',
+    }).expect(200);
     expect(matched.body.details.results[0].facts[0].field).toBe('inclusions');
+    await send('resolve-service-request', { service_ids: [matched.body.matches[0].service_id] }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ status: 'supported', matches: [{ service_id: 'pipe-repair' }],
+        pricing: { status: 'configuration_unavailable' } }));
     await send('search-business-knowledge').expect(200);
     await send('commit-action', { appointment_start: now().toISOString() }).expect(400);
     expect(calendar.inserts).toBe(0);

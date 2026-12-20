@@ -23,7 +23,7 @@ Send `POST` requests with `x-api-key` (the tenant's tools key) and `x-retell-sig
 | Route under `/api/retell` | Arguments and result |
 |---|---|
 | `/get-business-information` | Use empty args to start or refresh. Select an approved structured `fact` after startup. |
-| `/resolve-service-request` | Send `purpose` and the original `service_query`. Use verified `service_ids` only for a detail or coverage follow-up. Optional `detail_field` and structured `location` request the relevant details and area evaluation. |
+| `/resolve-service-request` | Send `purpose` and exactly one of `service_query` or verified `service_ids`. Use IDs for coverage, estimates, bookings, or information with `detail_field`. Include structured `location` when coverage applies. |
 | `/search-business-knowledge` | Send a specific `question` and optional verified service IDs. Returns approved scoped answers and records missing, conflicting or unavailable answers. |
 | `/calculate-estimate` | Submit the pricing context ID, complete service IDs, stable estimate request ID, approved input answers and any required area evidence. |
 | `/check-availability` | Supply the complete service scope, optional type and local date or range, and required location evidence. For a move, include the authorized appointment ID and grant. |
@@ -40,7 +40,7 @@ Prepared appointment and staff actions return `confirmation_required` with the e
 
 Business facts and service resolution include `configuration_version_id`, nullable `knowledge_version`, and `is_sample_data`. Use `service_id` values from `matches` when passing a service to another tool. Service lists accept up to eight distinct IDs. Missing or cross-tenant service IDs return `SERVICE_NOT_FOUND`. An empty interval list for a day records a closure. An absent day means its hours are unknown.
 
-`resolve_service_request` accepts `purpose` of `information`, `coverage`, `estimate` or `booking`. Set `detail_field` to `description`, `inclusions`, `exclusions`, `restrictions` or `all` to request details. The `details`, `coverage` and `pricing` sections report independent statuses. Clarify alternatives or partial scope before estimating or booking.
+`resolve_service_request` accepts `purpose` of `information`, `coverage`, `estimate` or `booking`. Use `service_query` to identify the requested work. For a confirmed scope, reuse `service_ids` from `matches`. Every supplied ID must be offered in the current business publication. Any unknown, inactive, removed, or cross-tenant ID returns HTTP 404 `SERVICE_NOT_FOUND` for the entire request. Set `detail_field` to `description`, `inclusions`, `exclusions`, `restrictions` or `all` to request details. The `details`, `coverage` and `pricing` sections report independent statuses. Clarify alternatives or partial scope before estimating or booking.
 
 Service area verification uses the supplied country, city, region, and postal code. Canadian province and territory names and their standard two-letter codes are equivalent. Location matching normalizes case and spacing. On `missing_location` or `ambiguous` with missing fields, ask for the listed fields. Copy `coverage.service_area` after a supported result. The coverage section includes `expires_at` separately. Area tokens bind the approved coverage to the current call, publication, service scope, and normalized location. Refresh the verification after a location or scope change, a publication change, or expiration.
 
@@ -70,14 +70,14 @@ See [Retell appointment instructions](retell-setup.md#shared-appointment-instruc
 
 ## Non-binding estimates
 
-Send the original request and confirmed structured location to `resolve_service_request` with `purpose: "estimate"`. Once the complete scope and coverage qualify, use the returned `pricing` section. Copy `coverage.service_area` to `calculate_estimate` if coverage applies.
+Call `resolve_service_request` with `purpose` set to `estimate` and the verified IDs for the complete scope. Use `service_query` when the work still needs to be identified. Include the confirmed structured location if coverage applies. Once the scope and coverage qualify, use the returned `pricing` section and pass any `coverage.service_area` to `calculate_estimate`.
 
 Example arguments for `resolve_service_request`
 
 ```json
 {
   "purpose": "estimate",
-  "service_query": "bike tune-up"
+  "service_ids": ["VERIFIED_SERVICE_ID"]
 }
 ```
 

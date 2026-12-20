@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
+import { resolveServiceInput } from '../src/modules/services/service-request.schema.js';
 import { createLogger } from '../src/utils/logger.js';
 import { demoBusiness, demoServices } from '../prisma/demo-data.js';
 import { FakeCalendar, MemoryLock, MemoryStore, now, signedTool, testEnv } from './helpers.js';
@@ -11,10 +12,48 @@ function setup() {
     await signedTool(app, 'get_business_information').expect(200);
     return signedTool(app, 'resolve_service_request', { purpose: 'information', service_query }, { call: { agent_id } });
   };
-  return { store, verify };
+  return { app, store, verify };
 }
 
+describe('Service resolution input', () => {
+  it.each(['estimate', 'booking'])('accepts exactly one valid scope for %s', purpose => {
+    const query = { service_query: 'pipe repair' };
+    const ids = { service_ids: ['pipe-repair', 'drain-cleaning'] };
+    for (const scope of [query, ids]) {
+      expect(resolveServiceInput.safeParse({ purpose, ...scope }).success).toBe(true);
+    }
+    for (const scope of [{}, { ...query, ...ids }, { service_ids: [] }, { service_ids: ['pipe-repair', 'pipe-repair'] },
+      { service_ids: Array.from({ length: 9 }, (_, index) => `service-${index}`) }]) {
+      expect(resolveServiceInput.safeParse({ purpose, ...scope }).success).toBe(false);
+    }
+  });
+
+  it('requires a detail field for ID-based information requests', () => {
+    const args = { purpose: 'information', service_ids: ['pipe-repair'] };
+    expect(resolveServiceInput.safeParse(args).success).toBe(false);
+    expect(resolveServiceInput.safeParse({ ...args, detail_field: 'inclusions' }).success).toBe(true);
+  });
+});
+
 describe('Service verification response', () => {
+  it.each(['estimate', 'booking'])('uses current service records by ID for %s and rejects any unavailable ID', async purpose => {
+    const { app, store, verify } = setup();
+    const { body } = await verify('leaking pipe and blocked drain');
+    const service_ids = body.matches.map((match: { service_id: string }) => match.service_id);
+    const resolve = () => signedTool(app, 'resolve_service_request', { purpose, service_ids });
+
+    const pipe = store.serviceRecords[0]!;
+    pipe.name = 'Domestic Pipe Repair';
+    await resolve().expect(200).expect(({ body }) => expect(body).toMatchObject({
+      status: 'supported', matches: [{ service_id: 'pipe-repair', name: pipe.name }, { service_id: 'drain-cleaning' }],
+      candidates: [], unresolved: [],
+    }));
+    pipe.active = false;
+    await resolve().expect(404).expect(({ body }) => expect(body.error_code).toBe('SERVICE_NOT_FOUND'));
+    store.serviceRecords = store.serviceRecords.filter(service => service !== pipe);
+    await resolve().expect(404).expect(({ body }) => expect(body.error_code).toBe('SERVICE_NOT_FOUND'));
+  });
+
   it('returns current configured details for a natural variation', async () => {
     const { store, verify } = setup();
     Object.assign(store.serviceRecords[0]!, { name: 'Domestic Pipe Repair', durationMinutes: 75, emergencyEligible: false });

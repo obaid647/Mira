@@ -12,9 +12,8 @@ export const resolveServiceInput = z.strictObject({
   detail_field: z.enum([...serviceDetailFields, 'all']).optional(),
 }).refine(args => {
   if (args.service_query !== undefined) return args.service_ids === undefined;
-  return args.service_ids !== undefined && (args.purpose === 'coverage'
-    || (args.purpose === 'information' && args.detail_field !== undefined));
-}, 'Provide the original service query, or verified IDs for a detail or coverage follow-up.');
+  return args.service_ids !== undefined && (args.purpose !== 'information' || args.detail_field !== undefined);
+}, 'Provide either a service query or verified service IDs. Include a detail field when using IDs for information.');
 
 export type ResolveServiceInput = z.output<typeof resolveServiceInput>;
 

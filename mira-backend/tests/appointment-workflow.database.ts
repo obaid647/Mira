@@ -103,7 +103,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const version = await publish('v1');
     await send('get_business_information').expect(200);
     const match = await send('resolve_service_request', { purpose: 'information', service_query: industry === 'bicycle' ? 'bike tune-up' : 'walls' }).expect(200);
-    const serviceIds = match.body.matches.map((s: { service_id: string }) => s.service_id);
+    const serviceIds: string[] = match.body.matches.map((s: { service_id: string }) => s.service_id);
     const search = (args: object = {}, call = id) => send('check_availability', {
       service_ids: serviceIds,
       appointment_type_id: 'VISIT',
@@ -500,7 +500,12 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const h = await fixture('painting', { area: true, private: true });
     const location = { country: 'CA', region: 'ON', city: 'Cambridge', postal_code: 'N1R 1A1' };
     const evidence = { ...location, region: '  oNTARIO  ', city: '  CAMBRIDGE ', postal_code: 'n1r\t1a1' };
-    const verify = (fields: object) => h.send('resolve_service_request', { purpose: 'coverage', service_ids: h.serviceIds, location: fields }).expect(200).then(r => r.body.coverage);
+    const verify = async (fields?: object) => {
+      const { body } = await h.send('resolve_service_request', { purpose: 'booking', service_ids: h.serviceIds, location: fields }).expect(200);
+      expect(body).toMatchObject({ status: 'supported', matches: h.serviceIds.map(service_id => ({ service_id })) });
+      return body.coverage;
+    };
+    expect(await verify()).toMatchObject({ status: 'missing_location', missing_fields: ['country'] });
     const long = await verify(evidence), short = await verify(location);
     expect(long.service_area.area_token).toEqual(short.service_area.area_token);
     expect(long.status).toBe('supported');
