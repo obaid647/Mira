@@ -15,12 +15,8 @@ export type PublishedAppointmentType = {
 };
 export interface Publication {
   versionId: string; revision: number; knowledgeVersion?: string; fixture: boolean;
-  publicEmail?: string; marketingEmail?: string; leadCapture: boolean; directBooking: boolean;
-  communications?: {
-    smsUpdates: boolean; reminders: boolean; reminderLeadMinutes: number;
-    staffFollowUp: boolean; staffDestinations: string[]; staffTerm?: string; callbackWithinMinutes?: number;
-    transfer: boolean; transferPhone?: string; marketingRedirection: boolean;
-  };
+  publicEmail?: string; leadCapture: boolean; directBooking: boolean;
+  communications?: { transfer: boolean; transferPhone?: string };
   verificationRequired?: boolean; serviceAreaCheck: boolean; areas: ServiceAreaRule[]; appointmentTypes: PublishedAppointmentType[];
   pricing?: PublishedPricing;
 }

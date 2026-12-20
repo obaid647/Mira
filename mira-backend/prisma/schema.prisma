@@ -70,9 +70,9 @@ model AppointmentAction {
   state ActionState @default(PREPARED)
   fingerprint String
   payload Json
-  question String
-  turnCount Int
-  transcriptDigest String
+  question String?
+  turnCount Int?
+  transcriptDigest String?
   evidence String?
   grantId String?
   slotId String?
