@@ -63,6 +63,19 @@ export async function verifyAppointmentUpgrade(pool: Pool, source: string, tenan
     ]);
     expect((await client.query('SELECT to_jsonb(e) AS v FROM "Estimate" e WHERE id=$1', [estimateId])).rows).toEqual(before);
     expect((await client.query('SELECT relrowsecurity FROM pg_class WHERE oid=\'"SmsConsent"\'::regclass')).rows).toEqual([{ relrowsecurity: true }]);
+    const insertAction = (id: string, evidence: string | null) => client.query(`
+      INSERT INTO "AppointmentAction" (id, "businessId", "callLogId", "versionId", "publicationRevision",
+        "requestId", kind, state, fingerprint, payload, evidence, "expiresAt")
+      SELECT $2, "businessId", "callLogId", "versionId", "publicationRevision", $2,
+        'CREATE_APPOINTMENT', 'UNCERTAIN', 'fixture-fingerprint', '{}', $3, now()
+      FROM "Estimate" WHERE id = $1`, [estimateId, id, evidence]);
+    await insertAction('existing-write', 'historical-evidence');
+    await client.query(await sql('202612200001_direct_write_consent'));
+    await insertAction('direct-write', null);
+    expect((await client.query('SELECT id, state, evidence FROM "AppointmentAction" ORDER BY id')).rows).toEqual([
+      { id: 'direct-write', state: 'UNCERTAIN', evidence: null },
+      { id: 'existing-write', state: 'UNCERTAIN', evidence: 'historical-evidence' },
+    ]);
   } finally {
     try {
       await client.query('ROLLBACK');
