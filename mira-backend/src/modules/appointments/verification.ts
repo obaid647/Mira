@@ -3,7 +3,7 @@ import type { PrismaClient } from '../../generated/prisma/client.js';
 import type { CallContext } from '../../types/domain.js';
 import type { Outcome } from './workflow.schema.js';
 
-import { smsConsentEvidence } from './sms-consent.js';
+import { smsConsentEvidence, suggestedSmsConsentQuestion } from './sms-consent.js';
 
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -26,9 +26,8 @@ export class AppointmentVerification {
 
   async start(businessId: string, callLogId: string, phone: string, context: CallContext): Promise<Outcome> {
     if (!this.configuration) return { status: 'staff_review_required' };
-    const question = 'May I send a verification text to the number ending in ' + phone.slice(-4) + '?';
-    const evidence = smsConsentEvidence(context, question);
-    if (!evidence) return { status: 'confirmation_required', question };
+    const evidence = smsConsentEvidence(context, phone);
+    if (!evidence) return { status: 'confirmation_required', question: suggestedSmsConsentQuestion(context, phone) };
     const now = this.now(), phoneDigest = this.mac(['phone', businessId, phone]);
     const consentDigest = this.mac(['link-consent', businessId, callLogId, phoneDigest, digest(evidence)]);
     const prior = await this.db.appointmentVerification.findFirst({

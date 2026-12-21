@@ -14,6 +14,7 @@ import { FakeCalendar, now, signedTool, testEnv } from './helpers.js';
 import { fixtureRows, makeWorkbook } from './fixtures/configuration.js';
 import type { CallContext } from '../src/types/domain.js';
 import { appointmentVerificationPath } from '../src/modules/appointments/verification.js';
+import type { Outcome } from '../src/modules/appointments/workflow.schema.js';
 import { CalendarWriteError } from '../src/integrations/google-calendar/calendar.errors.js';
 
 type Db = ReturnType<typeof createDatabase>;
@@ -125,10 +126,10 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       return result;
     };
     let consentSequence = 0;
-    const start = (number = phone, call = id, consent = ++consentSequence) => send('access_appointments', { phone: number }, [
+    const start = (number = phone, call = id, consent = ++consentSequence, server = app) => send('access_appointments', { phone: number }, [
       { role: 'user', content: `Verification request ${consent}` },
-      ...affirmative('May I send a verification text to the number ending in ' + number.slice(-4) + '?'),
-    ], call);
+      ...affirmative('Could I text you a verification link at ' + (number === phone ? 'the number ending in 0123' : number) + '?', 'Sure'),
+    ], call, server);
     const smsLink = (message = sender.sendSms.mock.calls.at(-1)![0].body) => new URL(message.match(/https:\/\/\S+/)![0]);
     const confirmLink = (link: URL, server = app) => {
       const [challenge_id, token] = link.hash.slice(1).split('.');
@@ -142,11 +143,13 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       return smsLink();
     };
     const verify = async (call = id, number = phone) => {
-      const challenge = (await start(number, call).expect(200)).body.challenge_id;
-      await confirmLink(await waitForLink(challenge)).expect(200);
-      const r = await send('access_appointments', { challenge_id: challenge }, [], call).expect(200);
-      expect(r.body.status).toBe('appointments');
-      return r.body.authorization as string;
+      const { body: started } = await start(number, call).expect(200);
+      expect(started).toEqual({ status: 'verification_started', challenge_id: expect.any(String) });
+      await confirmLink(await waitForLink(started.challenge_id)).expect(200);
+      const { body } = await send('access_appointments', { challenge_id: started.challenge_id },
+        [{ role: 'user', content: 'I finished verification' }], call).expect(200);
+      expect(body).toMatchObject({ status: 'appointments', authorization: expect.any(String), expires_at: expect.any(String) });
+      return body as Extract<Outcome, { status: 'appointments' }>;
     };
     return {
       db,
@@ -176,6 +179,44 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
       version,
     };
   }
+
+  it('requires clear consent for the exact recipient before creating a challenge or sending a text', async () => {
+    const h = await fixture('bicycle', { private: true });
+    await h.book();
+    const sameSuffix = '+14165550123';
+    await h.db.prisma.customer.create({ data: { businessId: h.id, name: 'Alternate customer', phoneNumber: sameSuffix } });
+    const question = 'Could I text you a verification link at the number ending in 0123?';
+    for (const turns of [
+      undefined,
+      affirmative(question, 'No'),
+      affirmative(question, 'Yes?'),
+      affirmative('Should I move the visit?', 'Yeah'),
+      affirmative('Could I text a verification link to the number ending in', 'Sure'),
+      [{ role: 'agent', content: question, metadata: { interrupted: true } }, { role: 'user', content: 'Yep' }] satisfies SignedTurns,
+      [{ role: 'agent', content: question, words: [{ end: 12 }] }, { role: 'user', content: 'Yep', words: [{ start: 11 }] }] satisfies SignedTurns,
+      affirmative(question, 'Yes, use my other number'),
+      affirmative(question.replace('0123', '0124'), 'Go ahead'),
+      affirmative('Could I text you a verification link at 416-555-0123?', 'Go ahead'),
+    ]) {
+      await h.send('access_appointments', { phone }, turns).expect(200)
+        .expect(({ body }) => expect(body).toEqual({
+          status: 'confirmation_required', question: 'May I send a verification text to the number ending in 0123?',
+        }));
+    }
+    await h.send('access_appointments', { phone: sameSuffix }, affirmative(question, 'Sure')).expect(200)
+      .expect(({ body }) => expect(body).toEqual({
+        status: 'confirmation_required', question: 'May I send a verification text to +14165550123?',
+      }));
+    expect(await h.db.prisma.appointmentVerification.count({ where: { businessId: h.id } })).toBe(0);
+    expect(h.sender.sendSms).not.toHaveBeenCalled();
+
+    const { body } = await h.send('access_appointments', { phone: '(416) 555-0123' },
+      affirmative('Would it be okay if I sent a verification text to +1 416 555 0123?', 'Of course')).expect(200);
+    expect(body.status).toBe('verification_started');
+    await h.waitForLink(body.challenge_id);
+    expect(h.sender.sendSms).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: sameSuffix }));
+  });
+
   it('requires consent and a private, single-use SMS link, then retrieves the same call-bound authorization on retry', async () => {
     const h = await fixture('bicycle', { private: true });
     await h.book();
@@ -192,9 +233,13 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(unknown.status).toBe('verification_started');
     expect(h.sender.sendSms).not.toHaveBeenCalled();
     h.clock.time = new Date(+h.clock.time + 61000);
-    const c = (await h.start(phone, h.id, 10)).body;
+    const [first, retry] = await Promise.all([
+      h.start(phone, h.id, 10).expect(200),
+      h.start(phone, h.id, 10, h.otherApp).expect(200),
+    ]);
+    const c = first.body;
     expect(c.status).toBe(unknown.status);
-    expect((await h.start(phone, h.id, 10)).body).toEqual(c);
+    expect(retry.body).toEqual(c);
     expect((await h.start()).body).toMatchObject({ status: 'verification_started', challenge_id: expect.not.stringMatching(c.challenge_id) });
     const link = await h.waitForLink(c.challenge_id);
     expect(h.sender.sendSms).toHaveBeenCalledTimes(1);
@@ -209,7 +254,12 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(page.headers['content-security-policy']).toContain("frame-ancestors 'none'");
     expect(page.text).toContain('Confirm verification');
     expect(page.text).not.toContain(token);
-    expect((await h.send('access_appointments', { challenge_id: c.challenge_id })).body.status).toBe('invalid_verification');
+    await h.send('access_appointments', {}).expect(400);
+    await h.send('access_appointments', { challenge_id: randomUUID() }).expect(200)
+      .expect(({ body }) => expect(body).toEqual({ status: 'invalid_verification' }));
+    await h.send('access_appointments', { challenge_id: c.challenge_id },
+      [{ role: 'user', content: 'I finished verification' }]).expect(200)
+      .expect(({ body }) => expect(body).toEqual({ status: 'invalid_verification' }));
     const wrong = new URL(link);
     wrong.hash = c.challenge_id + '.' + 'A'.repeat(43);
     await h.confirmLink(wrong).expect(400);
@@ -221,6 +271,11 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(grant.status).toBe('appointments');
     expect((await h.send('access_appointments', { challenge_id: c.challenge_id })).body).toEqual(grant);
     expect((await h.send('access_appointments', { authorization: grant.authorization }, [], foreign)).body.status).toBe('verification_required');
+    const otherTenant = await fixture('bicycle', { private: true });
+    await otherTenant.send('access_appointments', { challenge_id: c.challenge_id }).expect(200)
+      .expect(({ body }) => expect(body).toEqual({ status: 'invalid_verification' }));
+    await otherTenant.send('access_appointments', { authorization: grant.authorization }).expect(200)
+      .expect(({ body }) => expect(body).toEqual({ status: 'verification_required' }));
     expect(h.logs.join('')).not.toContain(token);
     expect(h.logs.join('')).not.toContain(phone);
     expect(await h.db.prisma.smsNotification.findFirst({ where: { businessId: h.id } }))
@@ -323,7 +378,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const h = await fixture('bicycle', { private: true, verificationRequired: true });
     await h.db.prisma.customer.create({ data: { businessId: h.id, name: 'Fixture caller', phoneNumber: phone } });
     await h.search().expect(200).expect(({ body }) => expect(body.status).toBe('verification_required'));
-    const authorization = await h.verify();
+    const { authorization } = await h.verify();
     const availability = (await h.search({ authorization }).expect(200)).body;
     await h.send('create_appointment', h.bookingArgs(availability)).expect(200)
       .expect(({ body }) => expect(body.status).toBe('verification_required'));
@@ -467,13 +522,14 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     expect(await h.db.prisma.appointment.count()).toBe(1);
   });
 
-  it.each([false, true])('moves and cancels the original event with no readback (lost responses: %s)', async loseResponse => {
+  it.each([false, true])('verifies in two access calls, then moves and cancels the original event (lost responses: %s)', async loseResponse => {
     const h = await fixture('painting', { private: true, area: true });
     const booked = await h.book();
     const saved = await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: booked.appointment_id } });
-    const authorization = await h.verify();
-    const firstPage = (await h.send('access_appointments', { authorization }).expect(200)).body;
-    const appointment = firstPage.appointments[0];
+    const { authorization, appointments } = await h.verify();
+    expect(appointments).toMatchObject([{ appointment_id: booked.appointment_id, revision: 1 }]);
+    expect(h.sender.sendSms).toHaveBeenCalledTimes(1);
+    const appointment = appointments[0]!;
     const appointment_ref = { appointment_id: appointment.appointment_id, revision: appointment.revision, authorization };
     const busy = vi.spyOn(h.calendar, 'busy');
     const busyExcept = vi.spyOn(h.calendar, 'busyExcept');
@@ -498,14 +554,13 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
         .expect(({ body }) => expect(body.status).toBe('operation_pending'));
       expect(await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: saved.id } })).toMatchObject({ revision: 1, startTime: saved.startTime });
     }
-    await h.send('reschedule_appointment', move, undefined, h.id, h.otherApp).expect(200)
+    const { body: rescheduled } = await h.send('reschedule_appointment', move, undefined, h.id, h.otherApp).expect(200)
       .expect(({ body }) => expect(body).toMatchObject({ status: 'rescheduled', appointment_id: booked.appointment_id, revision: 2 }));
     expect(moved).toHaveBeenCalledTimes(1);
     const newStart = new Date(slot.start);
     expect(h.calendar.events.get(saved.googleCalendarEventId)).toMatchObject({ start: newStart, location: saved.serviceAddress });
     expect(await h.db.prisma.appointment.findUniqueOrThrow({ where: { id: saved.id } })).toMatchObject({ revision: 2, startTime: newStart });
-    const current = (await h.send('access_appointments', { authorization }).expect(200)).body.appointments[0];
-    const cancel = { request_id: 'cancel-1', appointment_ref: { ...appointment_ref, revision: current.revision } };
+    const cancel = { request_id: 'cancel-1', appointment_ref: { ...appointment_ref, revision: rescheduled.revision } };
     const doCancel = h.calendar.cancel.bind(h.calendar);
     const cancelled = vi.spyOn(h.calendar, 'cancel');
     if (loseResponse) {
@@ -531,7 +586,7 @@ export function appointmentWorkflowTests(databases: () => [Db, Db], tenant: (id:
     const h = await fixture('bicycle', { private: true });
     const own = await h.book();
     const other = await h.book(0, otherPhone);
-    const authorization = await h.verify();
+    const { authorization } = await h.verify();
     const otherRef = { appointment_id: other.appointment_id, revision: other.revision, authorization };
     await h.send('cancel_appointment', { request_id: 'wrong-customer', appointment_ref: otherRef }).expect(200)
       .expect(({ body }) => expect(body.status).toBe('verification_required'));

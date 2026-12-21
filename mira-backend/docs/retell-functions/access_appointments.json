@@ -48,5 +48,5 @@
       "authorization"
     ]
   },
-  "description": "Ask exactly \"May I send a verification text to the number ending in XXXX?\" and wait for an explicit yes before sending a phone. After browser confirmation, send the challenge ID to fetch page one. Send the grant and optional cursor for later pages."
+  "description": "Identify the phone number and ask permission to send a verification text before calling with phone. Name the full number or use the last four digits of the number the caller is calling from. If they change numbers, name the new full number and get fresh consent. After a clear affirmative, send phone. On confirmation_required, rephrase the suggested question and wait for consent before retrying. After the caller reports completing private browser verification, send challenge_id to retrieve the verified appointments and grant. Send the grant and optional cursor for later pages."
 }

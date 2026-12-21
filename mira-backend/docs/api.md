@@ -55,6 +55,10 @@ Retry the same tool with the original `request_id` and identical arguments. A ch
 
 ## Private verification and webhooks
 
-Before sending the phone, ask “May I send a verification text to the number ending in XXXX?” and wait for an explicit yes. `access_appointments` checks the signed transcript for SMS consent and returns `confirmation_required` with the question when consent is missing. With consent it returns a neutral `verification_started` response with a `challenge_id`. The browser link expires in five minutes. Send the `challenge_id` after browser confirmation to retrieve the first page and its `authorization` and `expires_at` fields. Grants last ten minutes and bind to the tenant, call, customer and permitted actions. Copy `next_cursor` to `after` when requesting another page.
+1. Identify the phone number and ask permission to send a verification text. For example, “Can I text a verification link to the number ending in 0123?” The last four digits identify the number the caller is calling from. Name the full number for a different recipient and ask again if the caller changes numbers. Wait for a direct, clear affirmative such as “Sure,” “Go ahead,” or “Yes, please.”
+2. Call `access_appointments` with `phone`. The backend checks the last exchange in the signed transcript. With consent it returns a neutral `verification_started` response with a `challenge_id`. If it returns `confirmation_required`, use the suggested `question` to obtain fresh consent before retrying.
+3. Once the caller reports completing the private browser step, call `access_appointments` with `challenge_id`. The backend checks browser completion before returning the first page and its `authorization` and `expires_at` fields. An unknown, expired, or uncompleted challenge returns `invalid_verification`.
+
+Successful first-page access takes two tool calls. The browser link expires in five minutes. Grants last ten minutes and bind to the tenant, call, customer and permitted actions. Copy `next_cursor` to `after` when requesting another page with the grant.
 
 The signed Retell lifecycle webhook remains at /api/webhooks/retell. The signed Twilio inbound and status webhooks remain under /api/webhooks/twilio. Outbound SMS is limited to verification. The delivery record stores provider metadata without the private link or text body.
