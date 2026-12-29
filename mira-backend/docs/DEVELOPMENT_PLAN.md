@@ -5,6 +5,10 @@
 **Baseline:** Stable, working multi-tenant backend, confirmed by the developer; Mira-main source snapshot dated December 4, 2026  
 **Approach:** Extend the existing multi-tenant platform; do not create a separate painting backend.
 
+## Public website status
+
+The standalone Next.js project in [mira-web](../../mira-web/README.md) includes the supplied home, privacy and terms content at `/`, `/privacy` and `/terms`. Railway retains API and Google callback routing. Vercel domain configuration, deployment and live verification are pending.
+
 ## 1. Objective and development rules
 
 Mira should become a reusable customer service platform for service businesses. Cambridge Painting is a reference tenant for exercising dynamic estimates and document ingestion. Cambridge Plumbing is disposable demo data; there are no existing users or compatibility commitments. Design every shared capability for arbitrary businesses within the supported workflow model.
