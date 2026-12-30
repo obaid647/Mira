@@ -7,7 +7,7 @@
 
 ## Public website status
 
-The standalone Next.js project in [mira-web](../../mira-web/README.md) includes the supplied home, privacy and terms content at `/`, `/privacy` and `/terms`. Railway retains API and Google callback routing. Vercel domain configuration, deployment and live verification are pending.
+The standalone Next.js project in [mira-web](../../mira-web/README.md) includes the supplied home, privacy and terms content at `/`, `/privacy` and `/terms`.
 
 ## 1. Objective and development rules
 
